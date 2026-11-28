@@ -1,0 +1,212 @@
+import { Editor } from '@tiptap/core';
+import { documentExtensions } from '../personal-document-schema.mjs';
+
+const actions = [
+  ['标题', 'toggleHeading', { level: 2 }],
+  ['粗体', 'toggleBold'], ['斜体', 'toggleItalic'], ['下划线', 'toggleUnderline'], ['删除线', 'toggleStrike'],
+  ['项目列表', 'toggleBulletList'], ['编号列表', 'toggleOrderedList'], ['引用', 'toggleBlockquote'],
+  ['分割线', 'setHorizontalRule'], ['行内代码', 'toggleCode'], ['代码块', 'toggleCodeBlock'],
+  ['插入表格', 'insertTable', { rows: 3, cols: 3, withHeaderRow: true }],
+  ['加行', 'addRowAfter'], ['删行', 'deleteRow'], ['加列', 'addColumnAfter'], ['删列', 'deleteColumn'],
+  ['撤销', 'undo'], ['重做', 'redo'],
+];
+
+const empty = { type: 'doc', content: [{ type: 'paragraph' }] };
+const attachmentName = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
+const copyType = 'application/x-chronicle-image+json';
+
+export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = () => {}, onError }) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'rich-toolbar';
+  toolbar.setAttribute('role', 'group');
+  toolbar.setAttribute('aria-label', '正文格式');
+  const body = document.createElement('div');
+  body.className = 'rich-body';
+  host.replaceChildren(toolbar, body);
+
+  function resolveImages(value, forEditor) {
+    const doc = structuredClone(value ?? empty);
+    function visit(node) {
+      if (node.type === 'image') {
+        if (node.attrs.attachmentId && attachmentName.test(node.attrs.name)) {
+          node.attrs.src = forEditor ? assetsUrl() + '/' + node.attrs.name : null;
+        } else if (forEditor) {
+          // Imported external addresses stay inert in the editor.
+          node.attrs.src = null;
+        }
+      }
+      node.content?.forEach(visit);
+    }
+    visit(doc);
+    return doc;
+  }
+
+  function handleFiles(event, files, position) {
+    if (!files.length) return false;
+    event.preventDefault();
+    void insertFiles(files, position).catch(onError);
+    return true;
+  }
+
+  const editor = new Editor({
+    element: body,
+    extensions: documentExtensions,
+    content: empty,
+    injectCSS: false,
+    onUpdate,
+    editorProps: {
+      attributes: { 'aria-label': '富文本正文', role: 'textbox', 'aria-multiline': 'true' },
+      transformPastedHTML(html) {
+        const pasted = new DOMParser().parseFromString(html, 'text/html');
+        for (const image of pasted.querySelectorAll('img')) image.replaceWith(image.alt || '');
+        return pasted.body.innerHTML;
+      },
+      handlePaste(_view, event) {
+        const items = event.clipboardData;
+        if (!items) return false;
+        const copied = items.getData(copyType);
+        if (copied) {
+          event.preventDefault();
+          void (async () => {
+            const { url, alt } = JSON.parse(copied);
+            const source = new URL(url, location.origin);
+            if (source.origin !== location.origin || !/^\/api\/(works|knowledge|topics)\/.+\/assets\/[a-f0-9.-]+$/.test(source.pathname)) {
+              throw new Error('无法复制该图片');
+            }
+            const response = await fetch(source);
+            if (!response.ok) throw new Error('无法读取原图片');
+            await insertFiles([new File([await response.blob()], alt || '插图', { type: response.headers.get('Content-Type') })]);
+          })().catch(onError);
+          return true;
+        }
+        return handleFiles(event, [...items.files].filter(file => file.type.startsWith('image/')));
+      },
+      handleDrop(view, event, _slice, moved) {
+        if (moved || !event.dataTransfer) return false;
+        const position = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+        return handleFiles(event, [...event.dataTransfer.files].filter(file => file.type.startsWith('image/')), position);
+      },
+      handleDOMEvents: {
+        copy(view, event) {
+          const node = view.state.selection.node;
+          if (node?.type.name !== 'image' || !node.attrs.attachmentId || !event.clipboardData) return false;
+          event.preventDefault();
+          event.clipboardData.setData(copyType, JSON.stringify({ url: node.attrs.src, alt: node.attrs.alt }));
+          event.clipboardData.setData('text/plain', node.attrs.alt ?? '');
+          return true;
+        },
+      },
+    },
+  });
+
+  function button(label, action) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.textContent = label;
+    element.addEventListener('mousedown', event => event.preventDefault());
+    element.onclick = action;
+    toolbar.append(element);
+  }
+  const markdownFile = document.createElement('input');
+  markdownFile.type = 'file';
+  markdownFile.accept = '.md,.markdown,text/markdown,text/plain';
+  markdownFile.hidden = true;
+  toolbar.append(markdownFile);
+  markdownFile.onchange = async () => {
+    const file = markdownFile.files[0];
+    markdownFile.value = '';
+    if (!file) return;
+    const active = generation;
+    pending++;
+    try {
+      const response = await fetch('/api/content/import.md', { method: 'POST', body: file });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || '无法导入 Markdown');
+      if (generation === active && !editor.isDestroyed) {
+        editor.chain().focus().insertContent(resolveImages(result.document, true).content).run();
+      }
+    } catch (error) { onError(error); }
+    finally { pending--; }
+  };
+  button('导入 Markdown', () => markdownFile.click());
+  button('段落', () => editor.chain().focus().setNode('paragraph').run());
+  for (const [label, command, options] of actions) {
+    button(label, () => editor.chain().focus()[command](options).run());
+  }
+  for (const [label, mark, initial] of [['文字颜色', 'textColor', '#1565c0'], ['高亮', 'highlight', '#ffcc80']]) {
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.value = initial;
+    picker.setAttribute('aria-label', label);
+    picker.onchange = () => editor.chain().focus().setMark(mark, { color: picker.value }).run();
+    const group = document.createElement('label');
+    group.textContent = label;
+    group.append(picker);
+    toolbar.append(group);
+    button('清除' + label, () => editor.chain().focus().unsetMark(mark).run());
+  }
+  button('链接', () => {
+    const url = prompt('链接地址，留空可移除链接', editor.getAttributes('link').href ?? '');
+    if (url === null) return;
+    const chain = editor.chain().focus().extendMarkRange('link');
+    if (!url.trim()) chain.unsetLink().run();
+    else if (/^(https?:\/\/|mailto:)/i.test(url.trim())) chain.setLink({ href: url.trim() }).run();
+    else onError(new Error('请输入有效的 HTTPS、HTTP 或邮件链接'));
+  });
+  button('图片宽度', () => {
+    if (editor.state.selection.node?.type.name !== 'image') {
+      onError(new Error('请先选中图片'));
+      return;
+    }
+    const answer = prompt('图片宽度（像素），留空恢复原宽度', editor.getAttributes('image').width ?? '');
+    if (answer === null) return;
+    const width = answer.trim() ? Number(answer) : null;
+    if (width !== null && (!Number.isInteger(width) || width < 1 || width > 10000)) {
+      onError(new Error('请输入 1 至 10000 的整数'));
+      return;
+    }
+    editor.chain().focus().updateAttributes('image', { width, height: null }).run();
+  });
+
+  let generation = 0;
+  let pending = 0;
+  const drafts = new Set();
+  function release(name) { void discard?.(name).catch(() => {}); }
+  function releaseDrafts() {
+    for (const name of drafts) release(name);
+    drafts.clear();
+  }
+  async function insertFiles(files, position = editor.state.selection.from) {
+    if (!editor.isEditable || !files.length) return;
+    const active = generation;
+    pending++;
+    try {
+      const nodes = [];
+      for (const file of files) {
+        const attrs = await upload(file);
+        if (generation !== active || editor.isDestroyed) {
+          release(attrs.name);
+          return;
+        }
+        drafts.add(attrs.name);
+        nodes.push({ type: 'image', attrs: {
+          attachmentId: attrs.attachmentId, name: attrs.name, src: assetsUrl() + '/' + attrs.name,
+          alt: file.name.replace(/\.[^.]+$/, '').trim() || '插图',
+        } });
+      }
+      editor.chain().focus().insertContentAt(Math.min(editor.state.doc.content.size, position), nodes).run();
+    } finally {
+      pending--;
+    }
+  }
+
+  return {
+    setDocument(value) { generation++; releaseDrafts(); editor.commands.setContent(resolveImages(value, true), { emitUpdate: false }); },
+    getDocument() { return resolveImages(editor.getJSON(), false); },
+    setEditable(editable) { editor.setEditable(editable, false); toolbar.inert = !editable; },
+    focus() { editor.commands.focus(); },
+    pending: () => pending > 0,
+    insertFiles,
+    destroy() { generation++; releaseDrafts(); editor.destroy(); },
+  };
+}

@@ -482,7 +482,8 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal(uploadResponse.status, 201);
       const { attachmentId, name } = await uploadResponse.json();
       const document = { type: 'doc', content: [{ type: 'paragraph', content: [
-        { type: 'text', text: '原生接口检索' },
+        { type: 'text', text: '原生接口检索', marks: [{ type: 'underline' },
+          { type: 'textColor', attrs: { color: '#123456' } }, { type: 'highlight', attrs: { color: '#ffe699' } }] },
         { type: 'image', attrs: { attachmentId, name, width: 224 } },
       ] }] };
       const knowledgeRoute = knowledge + '/document';
@@ -491,6 +492,12 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const saved = await result.json();
       assert.deepEqual((await (await request(knowledgeRoute)).json()).document, saved.document);
       assert.equal(saved.document.content[0].content[1].attrs.width, 224);
+      assert.match(saved.html, /<u>|color:#123456|background-color:#ffe699/);
+      const rendered = await (await request(knowledge + '/export.html')).text();
+      assert.match(rendered, /background-color:#ffe699/);
+      const markdown = await (await request(knowledge + '/export.md')).text();
+      assert.match(markdown, /原生接口检索/);
+      assert.doesNotMatch(markdown, /#123456/);
       assert.equal((await put(knowledgeRoute, { document, revision: null })).status, 409);
       const search = await (await request('/api/knowledge?q=' + encodeURIComponent('原生接口检索'))).json();
       assert.equal(search.notes.find(note => note.id === noteId).excerpt, '原生接口检索');
@@ -562,6 +569,30 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.deepEqual(Buffer.from(await (await request(blockPath + '/assets/' + blockPhoto.name)).arrayBuffer()), png);
       assert.equal((await request(blockPath + '/assets/' + overviewPhoto.name)).status, 404);
       assert.ok((await get('/api/topics')).topics.some(item => item.id === topic.id));
+      const htmlResponse = await request(articlePath + '/export.html');
+      assert.equal(htmlResponse.status, 200);
+      assert.match(htmlResponse.headers.get('content-disposition'), /^attachment/);
+      const html = await htmlResponse.text();
+      assert.ok(html.includes('知识原文'));
+      assert.ok(html.includes('data:image/png;base64,' + png.toString('base64')));
+      assert.doesNotMatch(html, /<img[^>]+src="\/api\//);
+      assert.deepEqual(await get(topicPath + '?format=json&article=' + article.id), detail);
+      const download = async options => unzipSync(new Uint8Array(await (
+        await request('/api/content/export.zip', options)).arrayBuffer()));
+      const selection = ['article:' + topic.id + ':' + article.id, 'knowledge:' + noteId];
+      const archive = await download({ method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selection }) });
+      const directory = 'topics/' + topic.id + '/articles/' + article.id;
+      const manifest = JSON.parse(Buffer.from(archive['manifest.json']).toString());
+      assert.equal(manifest.scope, 'selection');
+      assert.deepEqual(manifest.topics[0].articles[0].blocks.map(block => block.id), [reference.id, blockId]);
+      assert.match(Buffer.from(archive[directory + '/blocks/' + blockId + '/note.md']).toString(),
+        new RegExp('assets/' + blockPhoto.name.replace('.', '\\.')));
+      assert.deepEqual(Buffer.from(archive[directory + '/blocks/' + blockId + '/assets/' + blockPhoto.name]), png);
+      assert.ok(archive['knowledge/' + noteId + '/note.md']);
+      const whole = await download();
+      assert.equal(JSON.parse(Buffer.from(whole['manifest.json']).toString()).scope, 'library');
+      assert.deepEqual(await get(topicPath + '?format=json&article=' + article.id), detail);
     });
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {

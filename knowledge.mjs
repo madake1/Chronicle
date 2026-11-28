@@ -3,8 +3,9 @@ import { saveAnnotations } from './spacetime.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, renderNoteMarkdown } from './note-files.mjs';
 import { checkDocument, renderPersonalDocument } from './personal-document-schema.mjs';
+import { documentMarkdownExport } from './personal-document.mjs';
 import { knowledgeDocument } from './personal-store.mjs';
-import { exportNoteContent, imageLimit, noteLimit } from './note-storage.mjs';
+import { exportNoteContent, imageLimit, noteLimit, sendStandaloneExport } from './note-storage.mjs';
 
 const plainText = node => node.textBetween(0, node.content.size, '\n',
   child => ['hardBreak', 'softBreak'].includes(child.type.name) ? ' ' : '');
@@ -245,7 +246,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       return send(response, 200, { references: index.memberships.get(membership[1]) ?? [],
         impact: await topicImpact(membership[1], state.notes, index) });
     });
-    const match = /^\/api\/knowledge\/([a-z0-9-]{36})(?:\/(assets|document|export\.md|export\.zip|metadata)(?:\/([a-z0-9.-]+))?)?$/.exec(path);
+    const match = /^\/api\/knowledge\/([a-z0-9-]{36})(?:\/(assets|document|export\.md|export\.zip|export\.html|export\.pdf|metadata)(?:\/([a-z0-9.-]+))?)?$/.exec(path);
     if (!match) fail(404, '找不到知识库接口');
     const [, id, suffix, name] = match;
     if (name && suffix !== 'assets') fail(404, '找不到知识库接口');
@@ -271,15 +272,24 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, no-store' });
       return response.end(bytes);
     }
+    if (method === 'DELETE' && suffix === 'assets' && name) {
+      await queueWrite(() => store.discardDraftImage(knowledgeDocument(id), name));
+      return send(response, 200, { discarded: true });
+    }
     if (method === 'POST' && suffix === 'assets' && !name) {
       const bytes = await readBody(request, imageLimit);
       const asset = await queueWrite(() => store.uploadDocumentImage(knowledgeDocument(id), bytes, request.headers['content-type']));
       return send(response, 201, asset);
     }
+    if (method === 'GET' && ['export.html', 'export.pdf'].includes(suffix)) {
+      const note = find((await read()).notes, id);
+      return await sendStandaloneExport(response, store, note.title || '无标题知识',
+        [{ owner: knowledgeDocument(id), document: structuredContent(note) }], suffix.slice(7));
+    }
     if (method === 'GET' && !name && ['export.md', 'export.zip'].includes(suffix)) {
       const note = find((await read()).notes, id);
       const zip = suffix.endsWith('.zip');
-      const bytes = await exportNoteContent(await content(note), asset => store.loadImage(knowledgeDocument(id), asset, false), zip);
+      const bytes = await exportNoteContent(documentMarkdownExport(structuredContent(note)), asset => store.loadImage(knowledgeDocument(id), asset, false), zip);
       response.writeHead(200, { 'Content-Type': zip ? 'application/zip' : 'text/markdown; charset=utf-8',
         'Content-Disposition': `attachment; filename="knowledge.${zip ? 'zip' : 'md'}"; filename*=UTF-8''${encodeURIComponent('知识条目')}.${zip ? 'zip' : 'md'}` });
       return response.end(bytes);

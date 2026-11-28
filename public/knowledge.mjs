@@ -1,7 +1,7 @@
 import { closeToolMenu, link, readerBar, restoreReading, toolsMenu } from './knowledge-reader.mjs';
 import { chooseArticle, mountTopics, topicHref } from './topics.mjs';
 import { annotationEditor } from './annotation-editor.mjs';
-import { createNoteDialog, noteRequest } from './note-dialog.mjs';
+import { createNoteDialog, noteRequest, saveNoteDownload } from './note-dialog.mjs';
 import { createTagManager } from './tag-manager.mjs';
 
 const $ = id => document.getElementById(id);
@@ -268,7 +268,7 @@ async function showNote(id, { external = false } = {}) {
   const version = ++readerVersion;
   let note;
   try {
-    note = await json(`${base}/${id}`);
+    note = await json(`${base}/${id}/document`);
   } catch (error) {
     if (version !== readerVersion) return;
     pendingNote = null;
@@ -354,11 +354,11 @@ async function preview(item) {
   const jump = $('related-jump');
   const id = encodeURIComponent(item.id);
   if (item.type === 'knowledge') {
-    const note = await json(`${base}/${id}`);
+    const note = await json(`${base}/${id}/document`);
     body.innerHTML = note.html;
     jump.href = `/knowledge?note=${id}`;
   } else if (item.type === 'work-note') {
-    const note = await json(`/api/works/${id}/note`);
+    const note = await json(`/api/works/${id}/note/document`);
     body.innerHTML = note.html;
     jump.href = `/?work=${id}&note=1`;
   } else {
@@ -473,6 +473,60 @@ $('inline-add').onclick = async () => {
     metadataChoices();
   } catch (error) { $('metadata-error').textContent = error.message; }
 };
+const exportDialog = $('content-export-dialog');
+const exportOptions = $('content-export-options');
+const exportStatus = $('content-export-status');
+const exportSelected = $('content-export-selected');
+const exportAll = $('content-export-all');
+let exportBusy = false;
+const checkedExports = () => [...exportOptions.querySelectorAll('input:checked')].map(box => box.value);
+
+$('content-export').onclick = async () => {
+  exportOptions.replaceChildren();
+  exportStatus.textContent = '正在读取可导出条目…';
+  exportSelected.disabled = true;
+  exportDialog.showModal();
+  try {
+    const entries = await json('/api/content/export-options');
+    if (!exportDialog.open) return;
+    for (const entry of entries) {
+      const label = el('label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = entry.key;
+      label.append(box, entry.kind + ' · ' + (entry.title || '无标题'));
+      exportOptions.append(label);
+    }
+    exportStatus.textContent = entries.length ? '' : '暂无可选条目。';
+  } catch (error) { exportStatus.textContent = error.message; }
+};
+
+exportOptions.onchange = () => { exportSelected.disabled = exportBusy || !checkedExports().length; };
+async function downloadContent(selection) {
+  if (exportBusy) return;
+  if (selection?.length > 500) {
+    exportStatus.textContent = '单批最多 500 个条目。';
+    return;
+  }
+  exportBusy = exportAll.disabled = exportSelected.disabled = true;
+  exportStatus.textContent = '正在导出…';
+  try {
+    const options = selection ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selection }),
+    } : undefined;
+    await saveNoteDownload('Chronicle-Markdown.zip', 'zip', () => noteRequest('/api/content/export.zip', options));
+    exportStatus.textContent = '已导出。';
+  } catch (error) {
+    exportStatus.textContent = error.name === 'AbortError' ? '' : error.message;
+  } finally {
+    exportBusy = exportAll.disabled = false;
+    exportSelected.disabled = !checkedExports().length;
+  }
+}
+exportAll.onclick = () => downloadContent(null);
+exportSelected.onclick = () => downloadContent(checkedExports());
+
 if (topicsMode) {
   $('records-area').hidden = true;
   $('topics-area').hidden = false;

@@ -22,14 +22,31 @@
 .note-body { overflow: auto; min-height: 0; }
 .note-status { color: var(--muted); overflow-wrap: anywhere; }
 .note-status:empty { display: none; }
-.note-editor { display: grid; gap: .4rem; }
-.note-editor textarea {
-  width: 100%;
-  min-height: 11rem;
-  height: min(45vh, 26rem);
-  resize: vertical;
-  font-family: ui-monospace, Consolas, monospace;
+.rich-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem;
+  padding: .4rem;
+  border: 1px solid var(--line);
+  border-radius: .4rem .4rem 0 0;
 }
+.rich-toolbar button, .rich-toolbar label { font-size: .85rem; }
+.rich-toolbar label { display: inline-flex; align-items: center; gap: .25rem; }
+.rich-toolbar input[type=color] { width: 1.6rem; padding: 0; }
+.rich-body .tiptap {
+  min-height: 11rem;
+  padding: .65rem;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 .4rem .4rem;
+  overflow-wrap: anywhere;
+}
+.rich-body .tiptap img { max-width: 100%; height: auto; }
+.rich-body .tiptap .ProseMirror-selectednode { outline: 2px solid currentColor; }
+:is(.rich-body, .note-preview) table { border-collapse: collapse; max-width: 100%; }
+:is(.rich-body, .note-preview) :is(td, th) { border: 1px solid var(--line); padding: .25rem .5rem; }
+.rich-body .selectedCell { background: var(--soft); }
 
 .note-preview { padding: .25rem .5rem; overflow-wrap: anywhere; }
 .note-preview > * { margin: 0 0 .9rem; }

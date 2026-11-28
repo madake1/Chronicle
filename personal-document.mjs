@@ -9,7 +9,7 @@ const blockNodes = {
 
 };
 const markTypes = { strong: 'bold', em: 'italic', s: 'strike', link: 'link' };
-export const documentFormatVersion = 1;
+export const documentFormatVersion = 2;
 
 function appendInline(parent, tokens, resolveImage) {
   const marks = [];
@@ -102,6 +102,8 @@ export function markdownDocument(source, resolveImage = () => undefined) {
   return root;
 }
 
+const markdownMarks = new Set(['bold', 'italic', 'strike', 'link']);
+
 function inlineMarkdown(nodes = []) {
   const parts = [];
   let active = [];
@@ -115,7 +117,7 @@ function inlineMarkdown(nodes = []) {
     active = active.slice(0, depth);
   }
   for (const node of nodes) {
-    const marks = (node.marks ?? []).filter(mark => mark.type !== 'code');
+    const marks = (node.marks ?? []).filter(mark => markdownMarks.has(mark.type));
     let shared = 0;
     while (shared < active.length && shared < marks.length &&
            JSON.stringify(active[shared]) === JSON.stringify(marks[shared])) shared++;
@@ -138,6 +140,10 @@ function inlineMarkdown(nodes = []) {
         break;
       case 'image': {
         const { attachmentId, name, src, alt, title } = node.attrs;
+        if (!attachmentId && !src) {
+          parts.push((alt ?? '').replace(/[\\`*_<>~!#|\[\]]/g, '\\$&'));
+          break;
+        }
         const target = attachmentId ? 'assets/' + name : src;
         parts.push(`![${(alt ?? '').replace(/[\\\[\]]/g, '\\$&')}](${attachmentId ? target : "<" + target + ">"}${title ? ' ' + JSON.stringify(title) : ''})`);
         break;
@@ -186,7 +192,7 @@ function blockMarkdown(node) {
     case 'table': {
       const [header, ...rows] = blocks;
       const cells = header.content;
-      const row = cells => '| ' + cells.map(cell => inlineMarkdown(cell.content[0].content)).join(' | ') + ' |';
+      const row = cells => '| ' + cells.map(cell => cell.content.map(blockMarkdown).join('<br>').replace(/\r?\n/g, '<br>')).join(' | ') + ' |';
       const align = cells.map(cell => ({ left: ':---', center: ':---:', right: '---:' })[cell.attrs.align] ?? '---');
       return [row(cells), '| ' + align.join(' | ') + ' |', ...rows.map(item => row(item.content))].join('\n');
     }
@@ -203,4 +209,10 @@ export function documentMarkdown(document, resolveImage) {
     throw new Error('正文无法无损转换为 Markdown');
   }
   return source;
+}
+
+// Content exports intentionally omit formatting that Markdown cannot encode.
+// Callers package the resolved local attachments separately.
+export function documentMarkdownExport(document) {
+  return blockMarkdown(checkDocument(document).toJSON());
 }

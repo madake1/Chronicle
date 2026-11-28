@@ -1,4 +1,4 @@
-import { getSchema, Node } from '@tiptap/core';
+import { getSchema, Mark, Node } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
 import Code from '@tiptap/extension-code';
@@ -8,19 +8,40 @@ const softBreak = Node.create({
   name: 'softBreak', inline: true, group: 'inline', atom: true,
   renderHTML() { return ['span', { 'data-soft-break': '' }, '\n']; },
 });
+const colorPattern = /^#[0-9a-f]{6}$/i;
+const colorMark = (name, style) => Mark.create({
+  name,
+  addAttributes() {
+    return {
+      color: {
+        default: null,
+        parseHTML: element => element.getAttribute('data-' + name),
+        renderHTML: ({ color }) => colorPattern.test(color ?? '') ?
+          { ['data-' + name]: color, style: style + ':' + color } : {},
+      },
+    };
+  },
+  parseHTML() { return [{ tag: 'span[data-' + name + ']' }]; },
+  renderHTML({ HTMLAttributes }) { return ['span', HTMLAttributes, 0]; },
+});
+
 const tableCell = extension => extension.extend({
   addAttributes() { return { ...this.parent(), align: { default: null } }; },
 });
 export const documentExtensions = [
-  StarterKit.configure({ paragraph: false, code: false }),
+  StarterKit.configure({ paragraph: false, code: false, trailingNode: { node: 'paragraph' } }),
   Code.extend({ excludes: '' }),
   Node.create({
-    name: 'paragraph', group: 'block', content: 'inline*',
+    name: 'paragraph', priority: 1000, group: 'block', content: 'inline*',
     addAttributes() { return { tight: { default: false } }; },
+    parseHTML() { return [{ tag: 'p' }]; },
     renderHTML() { return ['p', 0]; },
   }),
   softBreak,
+  colorMark('textColor', 'color'),
+  colorMark('highlight', 'background-color'),
   Image.extend({
+    addInputRules() { return []; },
     addAttributes() {
       return { ...this.parent(), attachmentId: { default: null }, name: { default: null } };
     },
@@ -42,7 +63,7 @@ export function checkDocument(document) {
 const attachmentName = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
 const safeUrl = /^(?:(?:https?|mailto|ftp|tel|sms|geo|xmpp):|(?![\s\S]*:))/i;
 
-const escapeHtml = text => String(text).replace(/[&<>"']/g, character =>
+export const escapeHtml = text => String(text).replace(/[&<>"']/g, character =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 const linkUrl = value => typeof value === 'string' && safeUrl.test(value.trim()) &&
   !/[\u0000-\u001f\u007f]/.test(value);
@@ -93,6 +114,10 @@ export function renderPersonalDocument(document, imageUrl = () => null) {
     for (const mark of [...node.marks].reverse()) {
       const tag = { bold: 'strong', italic: 'em', strike: 's', underline: 'u', code: 'code' }[mark.type.name];
       if (tag) html = '<' + tag + '>' + html + '</' + tag + '>';
+      if (['textColor', 'highlight'].includes(mark.type.name) && colorPattern.test(mark.attrs.color ?? '')) {
+        const style = mark.type.name === 'textColor' ? 'color:' : 'background-color:';
+        html = '<span style="' + style + mark.attrs.color + '">' + html + '</span>';
+      }
       if (mark.type.name === 'link' && linkUrl(mark.attrs.href)) {
         const title = mark.attrs.title ? ' title="' + escapeHtml(mark.attrs.title) + '"' : '';
         html = '<a href="' + escapeHtml(mark.attrs.href) + '" rel="noopener noreferrer"' + title + '>' + html + '</a>';
@@ -109,6 +134,10 @@ export function validatePersonalDocument(document, resolveAttachment) {
   const attachments = new Set();
   root.descendants(node => {
     for (const mark of node.marks) {
+      if (['textColor', 'highlight'].includes(mark.type.name) &&
+          (typeof mark.attrs.color !== 'string' || !colorPattern.test(mark.attrs.color))) {
+        throw new Error('正文颜色无效');
+      }
       if (mark.type.name === 'link' &&
           !linkUrl(mark.attrs.href)) throw new Error('正文链接无效');
     }

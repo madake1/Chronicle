@@ -64,16 +64,15 @@
     </header>
     <div class="note-body">
       <article class="note-preview" hidden></article>
-      <label class="note-editor" hidden>
-        <span>Markdown 正文</span>
-        <textarea rows="14" placeholder="写下个人评价、历史考据或参考资料…"></textarea>
-      </label>
+      <div class="note-editor" hidden></div>
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
     </div>
     <p class="note-status" role="status"></p>
     <footer class="note-actions">
       <a class="nav-link" data-note-related hidden>关联知识</a>
       <button type="button" data-note-action="markdown">导出 Markdown</button>
+      <button type="button" data-note-action="html">导出 HTML</button>
+      <button type="button" data-note-action="pdf">导出 PDF</button>
       <button type="button" data-note-action="zip">导出 ZIP</button>
       <button type="button" data-note-action="image">插入图片</button>
       <button type="button" class="primary" data-note-action="edit">编辑笔记</button>

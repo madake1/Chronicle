@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { checkDocument, renderPersonalDocument } from './personal-document-schema.mjs';
-import { blockDocument, overviewDocument } from './personal-store.mjs';
-import { imageLimit } from './note-storage.mjs';
+import { blockDocument, knowledgeDocument, overviewDocument } from './personal-store.mjs';
+import { imageLimit, sendMarkdownZip, sendStandaloneExport } from './note-storage.mjs';
 import { NoteError, renderNoteMarkdown } from './note-files.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -136,6 +136,26 @@ export function createTopicService({ store, readKnowledge, readWorks, readJson, 
   }
 
   async function handle(request, response, url) {
+    const download = /^\/api\/topics\/([a-f0-9-]+)\/articles\/([a-f0-9-]+)\/export\.(html|pdf|zip)$/.exec(url.pathname);
+    if (request.method === 'GET' && download) {
+      const [, topicId, articleId, format] = download;
+      if (format === 'zip') return sendMarkdownZip(response, store, ['article:' + topicId + ':' + articleId]);
+      const topic = requireTopic(read(), topicId);
+      const article = requireArticle(topic, articleId);
+      const { notes } = await readKnowledge();
+      const byId = new Map(notes.map(note => [note.id, note]));
+      const sections = article.blocks.map(block => {
+        if (block.type === 'markdown') {
+          const owner = blockDocument(topicId, articleId, block.id);
+          return { owner, document: store.readStructuredDocument(owner).document };
+        }
+        const note = !block.deleted && byId.get(block.knowledgeId);
+        if (!note) return { heading: block.hint || '无标题知识', message: '原始知识已删除' };
+        const owner = knowledgeDocument(note.id);
+        return { heading: note.title || '无标题知识', owner, document: store.readStructuredDocument(owner).document };
+      });
+      return await sendStandaloneExport(response, store, article.title, sections, format);
+    }
     const asset = /^\/api\/topics\/([a-f0-9-]+)(?:\/articles\/([a-f0-9-]+)\/blocks\/([a-f0-9-]+))?\/assets(?:\/([a-z0-9.-]+))?$/.exec(url.pathname);
     if (asset) {
       const [, topicId, articleId, blockId, name] = asset;
@@ -148,6 +168,10 @@ export function createTopicService({ store, readKnowledge, readWorks, readJson, 
             fail(404, '文章正文块不存在');
           }
         }
+      }
+      if (request.method === 'DELETE' && name) {
+        await queueWrite(() => store.discardDraftImage(owner, name));
+        return send(response, 200, { discarded: true });
       }
       if (request.method === 'GET' && name) {
         verifyOwner();
@@ -201,7 +225,10 @@ export function createTopicService({ store, readKnowledge, readWorks, readJson, 
     return queueWrite(async () => {
       const topics = read();
       if (!topicId && method === 'POST') {
-        const topic = { id: randomUUID(), version: 1, title: '', cover: 'fern', workIds: [], articles: [] };
+        const id = input.id === undefined ? randomUUID() : input.id;
+        if (!isId(id)) fail(400, '专题 ID 无效');
+        if (topics.some(topic => topic.id === id)) fail(409, '专题 ID 已存在，请重新创建');
+        const topic = { id, version: 1, title: '', cover: 'fern', workIds: [], articles: [] };
         updateTopic(topic, input, await readWorks());
         if (topic.overviewDocument === undefined && topic.overview === undefined) topic.overviewDocument = emptyDocument();
         topics.push(topic);

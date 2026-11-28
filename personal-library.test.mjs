@@ -183,3 +183,31 @@ test('native JSON survives SQLite backup without a Markdown roundtrip', async ()
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('V9.0 SQLite snapshots restore and upgrade without changing text or revisions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'Chronicle v1 upgrade '));
+  const source = join(directory, 'chronicle.sqlite');
+  const destination = join(directory, 'v1-backup.sqlite');
+  try {
+    const db = await openLibrary(source, { mode: 'development', initialize: true });
+    const store = personalStore(db);
+    store.writeWorks([{ id: 'work' }], false);
+    const revision = store.saveWorkNote('work', '**旧库正文**', null);
+    db.exec('UPDATE documents SET format_version = 1; PRAGMA user_version = 1;');
+    db.close();
+    await savePersonalBackup({ data: directory, mode: 'development', destination });
+    const restored = await mkdtemp(join(directory, 'restored-'));
+    await restorePersonalBackup({ data: restored, mode: 'development', source: destination });
+    const upgraded = await openLibrary(join(restored, 'chronicle.sqlite'), { mode: 'development' });
+    try {
+      assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(upgraded.prepare('SELECT format_version FROM documents').get().format_version, 2);
+      assert.deepEqual(personalStore(upgraded).readDocument('work-note:work'), { content: '**旧库正文**', revision });
+      validatePersonalLibrary(upgraded);
+    } finally {
+      upgraded.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

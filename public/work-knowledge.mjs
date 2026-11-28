@@ -59,7 +59,7 @@ export function workKnowledgeSection(work) {
       item.addEventListener('toggle', async () => {
         if (!item.open || loaded) return;
         try {
-          const result = await json(`/api/knowledge/${encodeURIComponent(note.id)}`);
+          const result = await json(`/api/knowledge/${encodeURIComponent(note.id)}/document`);
           preview.innerHTML = result.html;
           loaded = true;
         } catch (error) {

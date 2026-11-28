@@ -43,6 +43,11 @@ export function personalStore(db) {
     return { path, name, attachmentId: image(owner, name, true) };
   }
 
+  function discardDraftImage(owner, name) {
+    if (!imageAlias.test(name)) throw new NoteError(404, '找不到图片草稿');
+    mutate(() => run('DELETE FROM draft_images WHERE owner_key = ? AND name = ?', owner, name));
+  }
+
   function loadImage(owner, name, draft = true) {
     const id = image(owner, name, draft);
     const row = id && get('SELECT bytes, mime FROM images WHERE id = ?', id);
@@ -258,7 +263,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, uploadDocumentImage, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
+    upload, uploadDocumentImage, discardDraftImage, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
