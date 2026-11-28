@@ -70,7 +70,8 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
           void (async () => {
             const { url, alt } = JSON.parse(copied);
             const source = new URL(url, location.origin);
-            if (source.origin !== location.origin || !/^\/api\/(works|knowledge|topics)\/.+\/assets\/[a-f0-9.-]+$/.test(source.pathname)) {
+            if (source.origin !== location.origin || !/^\/api\/(works|knowledge|topics)\/.+\/assets\//.test(source.pathname) ||
+                !attachmentName.test(source.pathname.split('/').at(-1))) {
               throw new Error('无法复制该图片');
             }
             const response = await fetch(source);
