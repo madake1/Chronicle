@@ -143,3 +143,43 @@ test('backup captures WAL, restore retains the previous library, and rejects wro
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('native JSON survives SQLite backup without a Markdown roundtrip', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'Chronicle native document '));
+  const source = join(directory, 'chronicle.sqlite');
+  const destination = join(directory, 'backup.sqlite');
+  try {
+    const db = await openLibrary(source, { mode: 'development', initialize: true });
+    const owner = 'work-note:work';
+    const store = personalStore(db);
+    let revision, document;
+    try {
+      store.writeWorks([{ id: 'work' }, { id: 'other' }], false);
+      const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB1sAAAAASUVORK5CYII=', 'base64');
+      const name = store.upload(owner, bytes, 'image/png').slice('assets/'.length);
+      const { image_id: attachmentId } = db.prepare('SELECT image_id FROM draft_images WHERE name = ?').get(name);
+      document = { type: 'doc', content: [{ type: 'paragraph', content: [
+        { type: 'text', text: '原生正文' },
+        { type: 'image', attrs: { attachmentId, name, width: 320 } },
+      ] }] };
+      assert.throws(() => store.saveWorkNote('other', document, null), /附件引用与授权不一致/);
+      revision = store.saveWorkNote('work', document, null);
+      assert.throws(() => store.saveWorkNote('work', document, null), { status: 409 });
+      assert.throws(() => store.readDocument(owner), /无法无损转换/);
+      await backupLibrary(db, destination, 'development', validatePersonalLibrary);
+    } finally {
+      db.close();
+    }
+    const snapshot = await openLibrary(destination, { mode: 'development' });
+    try {
+      const saved = personalStore(snapshot).readStructuredDocument(owner);
+      assert.equal(saved.revision, revision);
+      assert.equal(saved.document.content[0].content[1].attrs.width, 320);
+      assert.equal(saved.document.content[0].content[1].attrs.name, document.content[0].content[1].attrs.name);
+    } finally {
+      snapshot.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

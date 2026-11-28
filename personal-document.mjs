@@ -139,7 +139,7 @@ function inlineMarkdown(nodes = []) {
       case 'image': {
         const { attachmentId, name, src, alt, title } = node.attrs;
         const target = attachmentId ? 'assets/' + name : src;
-        parts.push(`![${alt.replace(/[\\\[\]]/g, '\\$&')}](${attachmentId ? target : "<" + target + ">"}${title ? ' ' + JSON.stringify(title) : ''})`);
+        parts.push(`![${(alt ?? '').replace(/[\\\[\]]/g, '\\$&')}](${attachmentId ? target : "<" + target + ">"}${title ? ' ' + JSON.stringify(title) : ''})`);
         break;
       }
       case 'hardBreak':

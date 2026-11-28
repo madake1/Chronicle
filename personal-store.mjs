@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, validateImage } from './note-files.mjs';
 import { documentFormatVersion, documentMarkdown, markdownDocument } from './personal-document.mjs';
+import { validatePersonalDocument } from './personal-document-schema.mjs';
 import { collectUnreferencedImages, stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
 
 const imageAlias = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
@@ -43,23 +44,31 @@ export function personalStore(db) {
     return { bytes: Buffer.from(row.bytes), type: row.mime };
   }
 
-  function readDocument(id) {
+  function readStructuredDocument(id) {
     const row = get('SELECT body, revision, format_version FROM documents WHERE id = ?', id);
     if (!row) return null;
     if (row.format_version !== documentFormatVersion) throw new Error('正文格式版本无法读取');
-    return { revision: row.revision, content: documentMarkdown(JSON.parse(row.body), name => image(id, name)) };
+    return { revision: row.revision, document: JSON.parse(row.body) };
+  }
+
+  function readDocument(id) {
+    const saved = readStructuredDocument(id);
+    return saved && { revision: saved.revision, content: documentMarkdown(saved.document, name => image(id, name)) };
   }
 
   function writeDocument(id, owners, source, revision = randomBytes(32).toString('hex')) {
-    const names = new Set();
-    const resolve = name => {
-      names.add(name);
-      return image(id, name, true);
-    };
-    let body;
+    const resolve = name => image(id, name, true);
+    let body, attachments;
     try {
-      body = markdownDocument(source, resolve);
-      documentMarkdown(body, resolve);
+      if (typeof source === 'string') {
+        body = markdownDocument(source, resolve);
+        documentMarkdown(body, resolve);
+      } else {
+        body = source;
+      }
+      const validated = validatePersonalDocument(body, resolve);
+      attachments = validated.attachments;
+      if (typeof source !== 'string') body = validated.root.toJSON();
     } catch (cause) {
       throw new NoteError(400, '正文无法保存：' + cause.message);
     }
@@ -69,7 +78,7 @@ export function personalStore(db) {
       ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, format_version = excluded.format_version, body = excluded.body
     `, id, owners.knowledge ?? null, owners.work ?? null, owners.topic ?? null,
     owners.article ?? null, owners.block ?? null, revision, documentFormatVersion, JSON.stringify(body));
-    syncDocumentImages(db, id, names);
+    syncDocumentImages(db, id, attachments);
     return revision;
   }
 
@@ -240,7 +249,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, loadImage, readDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
+    upload, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
