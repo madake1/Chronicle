@@ -36,3 +36,26 @@ test('actual ProseMirror schema accepts soft and hard breaks, code blocks, image
   assert.throws(() => checkDocument({ type: 'doc', content: [{ type: 'text', text: 'invalid' }] }), /Invalid content/);
   assert.throws(() => markdownDocument('![内嵌](data:image/png;base64,AAAA)'), /附件上传/);
 });
+test('Markdown preserves blank notes, ordered offsets and literal markup', () => {
+  const samples = [
+    '',
+    '7. 第一项\n8. 第二项',
+    '> **引文**\n>\n> 第二段',
+    '字面量 \\*星号\\*、\\[方括号\\]、\\<标签\\>',
+    '| 左 | 右 |\n| :--- | ---: |\n| A \\| B | C |',
+    '~~~~js\nconst literal = "~~~";\n~~~~',
+  ];
+  for (const source of samples) {
+    const document = markdownDocument(source);
+    assert.deepEqual(markdownDocument(documentMarkdown(document)), document);
+  }
+});
+
+test('Markdown preserves external image sources and literal HTML as text', () => {
+  const image = markdownDocument('![外链](https://example.com/image.png)');
+  assert.equal(image.content[0].content[0].attrs.src, 'https://example.com/image.png');
+  assert.deepEqual(markdownDocument(documentMarkdown(image)), image);
+  const document = markdownDocument('<img src=x onerror=alert(1)>');
+  assert.equal(checkDocument(document).textContent, '<img src=x onerror=alert(1)>');
+  assert.deepEqual(markdownDocument(documentMarkdown(document)), document);
+});
