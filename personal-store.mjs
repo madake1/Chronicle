@@ -9,8 +9,8 @@ const leaseDuration = 24 * 60 * 60 * 1000;
 const parse = row => JSON.parse(row.metadata);
 export const workDocument = id => 'work-note:' + id;
 export const knowledgeDocument = id => 'knowledge:' + id;
-const overviewDocument = id => 'topic:' + id;
-const blockDocument = (topic, article, block) => ['block', topic, article, block].join(':');
+export const overviewDocument = id => 'topic:' + id;
+export const blockDocument = (topic, article, block) => ['block', topic, article, block].join(':');
 
 export function personalStore(db) {
   const all = (sql, ...params) => db.prepare(sql).all(...params);
@@ -184,12 +184,13 @@ export function personalStore(db) {
     });
   }
 
-  function readTopics({ bodies = false, overviews = false } = {}) {
+  function readTopics({ bodies = false, overviews = false, structured = false } = {}) {
     return all('SELECT * FROM topics ORDER BY position').map(row => {
-      const overview = overviews || bodies ? readDocument(overviewDocument(row.id)) : null;
+      const readBody = structured ? readStructuredDocument : readDocument;
+      const overview = overviews || bodies ? readBody(overviewDocument(row.id)) : null;
       if ((overviews || bodies) && !overview) throw new Error('专题缺少简介正文');
       return {
-        ...parse(row), id: row.id, overview: overview?.content,
+        ...parse(row), id: row.id, ...(structured ? { overviewDocument: overview?.document } : { overview: overview?.content }),
         workIds: all('SELECT original_work_id FROM topic_works WHERE topic_id = ? ORDER BY position', row.id).map(work => work.original_work_id),
         articles: all('SELECT id, title FROM articles WHERE topic_id = ? ORDER BY position', row.id).map(article => ({
           id: article.id, title: article.title,
@@ -198,10 +199,10 @@ export function personalStore(db) {
               if (block.kind === 'knowledge') return { id: block.id, type: block.kind, knowledgeId: block.original_knowledge_id,
                 hint: block.hint, ...(block.knowledge_id === null ? { deleted: true } : {}) };
               const owner = blockDocument(row.id, article.id, block.id);
-              const document = bodies ? readDocument(owner) : get('SELECT revision FROM documents WHERE id = ?', owner);
+              const document = bodies ? readBody(owner) : get('SELECT revision FROM documents WHERE id = ?', owner);
               if (!document) throw new Error('文章内容块缺少正文');
               return { id: block.id, type: block.kind, revision: document.revision,
-                ...(bodies ? { markdown: document.content } : {}) };
+                ...(bodies ? structured ? { document: document.document } : { markdown: document.content } : {}) };
             }),
         })),
       };
@@ -215,10 +216,11 @@ export function personalStore(db) {
         run('DELETE FROM topics WHERE id = ?', changedId);
         return;
       }
-      const { id, overview, workIds, articles, ...metadata } = topic;
+      const { id, overview, overviewDocument: introduction, workIds, articles, ...metadata } = topic;
       run(`INSERT INTO topics VALUES (?, COALESCE((SELECT MAX(position) + 1 FROM topics), 0), ?)
            ON CONFLICT(id) DO UPDATE SET metadata = excluded.metadata`, id, JSON.stringify(metadata));
-      if (overview !== undefined) writeDocument(overviewDocument(id), { topic: id }, overview);
+      const overviewSource = introduction ?? overview;
+      if (overviewSource !== undefined) writeDocument(overviewDocument(id), { topic: id }, overviewSource);
       run('DELETE FROM topic_works WHERE topic_id = ?', id);
       workIds.forEach((work, position) => run('INSERT INTO topic_works VALUES (?, ?, ?, ?)',
         id, work, get('SELECT id FROM works WHERE id = ?', work)?.id ?? null, position));
@@ -245,9 +247,10 @@ export function personalStore(db) {
                ON CONFLICT(topic_id, article_id, id) DO UPDATE SET position = excluded.position,
                  original_knowledge_id = excluded.original_knowledge_id, knowledge_id = excluded.knowledge_id, hint = excluded.hint`,
             id, article.id, block.id, ordinal, block.type, original, active, block.hint ?? null);
-          if (block.type === 'markdown' && block.markdown !== undefined) {
+          const source = block.document ?? block.markdown;
+          if (block.type === 'markdown' && source !== undefined) {
             writeDocument(blockDocument(id, article.id, block.id), { topic: id, article: article.id, block: block.id },
-              block.markdown, block.revision);
+              source, block.revision);
           }
         }
       }

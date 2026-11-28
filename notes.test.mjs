@@ -512,6 +512,57 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal(updated.status, 200, await updated.clone().text());
       assert.equal((await (await request(workRoute)).json()).document.content[0].content[1].attrs.width, 224);
     });
+    await t.test('专题原生简介和正文块授权各自的图片并保留引用顺序', async () => {
+      const create = async (path, input, status = 201) => {
+        const response = await request(path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+        });
+        assert.equal(response.status, status);
+        return response.json();
+      };
+      const topic = await create('/api/topics', { title: '原生专题' });
+      const topicPath = '/api/topics/' + topic.id;
+      const article = await create(topicPath + '/articles', { version: topic.version, title: '文章' }, 200);
+      const articlePath = topicPath + '/articles/' + article.id;
+      const blockId = randomUUID();
+      const photo = async path => {
+        const response = await request(path + '/assets', {
+          method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
+        });
+        assert.equal(response.status, 201);
+        const { attachmentId, name } = await response.json();
+        return { attachmentId, name, width: 200 };
+      };
+      const body = attrs => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'image', attrs }] }] });
+      const overviewPhoto = await photo(topicPath);
+      const overview = await (await put(topicPath, { version: article.version, overviewDocument: body(overviewPhoto) })).json();
+      assert.equal(overview.version, article.version + 1);
+      const noteId = randomUUID();
+      assert.equal((await put('/api/knowledge/' + noteId, { revision: null, content: '知识原文' })).status, 200);
+      const reference = await create(articlePath + '/references', { version: overview.version, knowledgeId: noteId });
+      const blockPath = articlePath + '/blocks/' + blockId;
+      const blockPhoto = await photo(blockPath);
+      assert.equal(blockPhoto.attachmentId, overviewPhoto.attachmentId);
+      const blocks = attrs => [
+        { id: reference.id, type: 'knowledge', knowledgeId: noteId, hint: '' },
+        { id: blockId, type: 'markdown', document: body(attrs) },
+      ];
+      assert.equal((await put(articlePath, { version: reference.version, blocks: blocks(overviewPhoto) })).status, 400);
+      const saved = await put(articlePath, { version: reference.version, blocks: blocks(blockPhoto) });
+      assert.equal(saved.status, 200);
+      const detail = await get(topicPath + '?format=json&article=' + article.id);
+      assert.equal(detail.overviewDocument.content[0].content[0].attrs.width, 200);
+      assert.ok(detail.overviewHtml.includes(topicPath + '/assets/' + overviewPhoto.name));
+      assert.match(detail.overviewHtml, /width="200"/);
+      assert.ok(detail.article.blocks[1].html.includes(blockPath + '/assets/' + blockPhoto.name));
+      assert.deepEqual(detail.article.blocks.map(block => block.id), [reference.id, blockId]);
+      assert.equal(detail.article.blocks[0].knowledgeId, noteId);
+      assert.equal(detail.article.blocks[1].document.content[0].content[0].attrs.name, blockPhoto.name);
+      assert.equal((await put(articlePath, { version: reference.version, blocks: blocks(blockPhoto) })).status, 409);
+      assert.deepEqual(Buffer.from(await (await request(blockPath + '/assets/' + blockPhoto.name)).arrayBuffer()), png);
+      assert.equal((await request(blockPath + '/assets/' + overviewPhoto.name)).status, 404);
+      assert.ok((await get('/api/topics')).topics.some(item => item.id === topic.id));
+    });
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {
       const closed = once(server, 'exit');

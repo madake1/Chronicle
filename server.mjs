@@ -10,6 +10,7 @@ import { atomicWrite } from './atomic-write.mjs';
 import { NoteError } from './note-files.mjs';
 import { exportNote, exportNotes, imageLimit, loadNote, noteLimit } from './note-storage.mjs';
 import { openLibrary } from './personal-library.mjs';
+import { renderPersonalDocument } from './personal-document-schema.mjs';
 import { personalStore, workDocument } from './personal-store.mjs';
 import { join } from 'node:path';
 import { atlasYears } from './atlas-sources.mjs';
@@ -149,20 +150,22 @@ let stopping = false;
 let address;
 const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite,
   readTopics: () => topics.read(), topicImpact: (id, notes, index) => topics.impact(id, notes, index) });
-const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, send, queueWrite });
+const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
 async function handleNote(request, response, id, suffix, name) {
   const findWork = works => {
     const work = works.find(item => item.id === id);
     if (!work) throw new NoteError(404, '找不到作品');
     return work;
   };
+  const readRichNote = () => {
+    const saved = store.readStructuredDocument(workDocument(id));
+    if (!saved) return { document: { type: 'doc', content: [{ type: 'paragraph' }] }, revision: null, html: '' };
+    return { ...saved, html: renderPersonalDocument(saved.document, name => '/api/works/' + id + '/note/assets/' + name) };
+  };
   if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
     const work = findWork(await readWorks());
-    if (suffix === 'document') {
-      return send(response, 200, store.readStructuredDocument(workDocument(id)) ??
-        { document: { type: 'doc', content: [{ type: 'paragraph' }] }, revision: null });
-    }
+    if (suffix === 'document') return send(response, 200, readRichNote());
     if (!suffix) return send(response, 200, await loadNote(store, work));
     if (suffix === 'assets' && name) {
       const { bytes, type } = await store.loadImage(workDocument(id), name);
@@ -194,7 +197,7 @@ async function handleNote(request, response, id, suffix, name) {
       const works = await readWorks();
       const work = findWork(works);
       store.saveWorkNote(id, content, note.revision);
-      if (structured) return { ...store.readStructuredDocument(workDocument(id)), hasNote: true };
+      if (structured) return { ...readRichNote(), hasNote: true };
       return { ...loadNote(store, work), hasNote: true };
     });
     return send(response, 200, saved);

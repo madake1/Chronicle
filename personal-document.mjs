@@ -199,7 +199,7 @@ function blockMarkdown(node) {
 // the preflight check for content that needs explicit migration treatment.
 export function documentMarkdown(document, resolveImage) {
   const source = blockMarkdown(document);
-  if (JSON.stringify(markdownDocument(source, resolveImage)) !== JSON.stringify(document)) {
+  if (!checkDocument(markdownDocument(source, resolveImage)).eq(checkDocument(document))) {
     throw new Error('正文无法无损转换为 Markdown');
   }
   return source;

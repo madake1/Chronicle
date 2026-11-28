@@ -2,7 +2,7 @@ import { topicIndex } from './topics.mjs';
 import { saveAnnotations } from './spacetime.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, renderNoteMarkdown } from './note-files.mjs';
-import { checkDocument } from './personal-document-schema.mjs';
+import { checkDocument, renderPersonalDocument } from './personal-document-schema.mjs';
 import { knowledgeDocument } from './personal-store.mjs';
 import { exportNoteContent, imageLimit, noteLimit } from './note-storage.mjs';
 
@@ -250,12 +250,16 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     const [, id, suffix, name] = match;
     if (name && suffix !== 'assets') fail(404, '找不到知识库接口');
     const noteUrl = `/api/knowledge/${id}`;
+    const richBody = note => {
+      const document = structuredContent(note);
+      return { document, html: renderPersonalDocument(document, name => noteUrl + '/assets/' + name) };
+    };
     if (method === 'GET' && (!suffix || suffix === 'document')) {
       const state = await read();
       const note = find(state.notes, id);
       const catalogue = targets(state, await readWorks());
       const links = related(state, catalogue, `knowledge:${id}`);
-      const body = suffix === 'document' ? { document: structuredContent(note) } : (() => {
+      const body = suffix === 'document' ? richBody(note) : (() => {
         const text = content(note);
         return { content: text, html: renderNoteMarkdown(text, `${noteUrl}/assets`) };
       })();
@@ -314,7 +318,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         if (previous) Object.assign(previous, note);
         else state.notes.push(note);
         write(state, { id, revision, source });
-        if (structured) return send(response, 200, { ...note, document: structuredContent(note), related: links,
+        if (structured) return send(response, 200, { ...note, ...richBody(note), related: links,
           metadataVersion: metadataVersion(note, links) });
         return send(response, 200, { ...note, content: input.content, related: links,
           metadataVersion: metadataVersion(note, links), html: renderNoteMarkdown(input.content, `${noteUrl}/assets`) });
