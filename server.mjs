@@ -156,8 +156,13 @@ async function handleNote(request, response, id, suffix, name) {
     if (!work) throw new NoteError(404, '找不到作品');
     return work;
   };
+  if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
     const work = findWork(await readWorks());
+    if (suffix === 'document') {
+      return send(response, 200, store.readStructuredDocument(workDocument(id)) ??
+        { document: { type: 'doc', content: [{ type: 'paragraph' }] }, revision: null });
+    }
     if (!suffix) return send(response, 200, await loadNote(store, work));
     if (suffix === 'assets' && name) {
       const { bytes, type } = await store.loadImage(workDocument(id), name);
@@ -175,28 +180,32 @@ async function handleNote(request, response, id, suffix, name) {
       return response.end(bytes);
     }
   }
-  if (request.method === 'PUT' && !suffix) {
+  if (request.method === 'PUT' && (!suffix || suffix === 'document')) {
     const note = await readJson(request, noteLimit * 6 + 4096);
-    if (typeof note?.content !== 'string' || (note.revision !== null &&
+    const structured = suffix === 'document';
+    const content = structured ? note?.document : note?.content;
+    const validContent = structured ? content?.type === 'doc' : typeof content === 'string';
+    if (!validContent || (note.revision !== null &&
         (typeof note.revision !== 'string' || !/^[a-f0-9]{64}$/.test(note.revision)))) {
       throw new NoteError(400, '笔记内容或版本无效');
     }
-    if (Buffer.byteLength(note.content) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
+    if (Buffer.byteLength(structured ? JSON.stringify(content) : content) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
     const saved = await queueWrite(async () => {
       const works = await readWorks();
       const work = findWork(works);
-      store.saveWorkNote(id, note.content, note.revision);
+      store.saveWorkNote(id, content, note.revision);
+      if (structured) return { ...store.readStructuredDocument(workDocument(id)), hasNote: true };
       return { ...loadNote(store, work), hasNote: true };
     });
     return send(response, 200, saved);
   }
   if (request.method === 'POST' && suffix === 'assets' && !name) {
     const bytes = await readBody(request, imageLimit);
-    const path = await queueWrite(async () => {
+    const image = await queueWrite(async () => {
       findWork(await readWorks());
-      return store.upload(workDocument(id), bytes, request.headers['content-type']);
+      return store.uploadDocumentImage(workDocument(id), bytes, request.headers['content-type']);
     });
-    return send(response, 201, { path });
+    return send(response, 201, image);
   }
   if (request.method === 'DELETE' && !suffix) {
     await queueWrite(async () => {
@@ -245,7 +254,7 @@ const server = createServer(async (request, response) => {
       const { readCatalogueYear } = await import('./atlas-event-catalog.mjs');
       return send(response, 200, await readCatalogueYear(year, new URL('events-catalog/', atlasDirectory)));
     }
-    const noteRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})\/note(?:\/(assets|export\.md|export\.zip)(?:\/([a-zA-Z0-9.-]+))?)?$/.exec(request.url);
+    const noteRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})\/note(?:\/(assets|document|export\.md|export\.zip)(?:\/([a-zA-Z0-9.-]+))?)?$/.exec(request.url);
     if (noteRoute) return await handleNote(request, response, ...noteRoute.slice(1));
     if (request.url === '/api/notes/export.zip' && request.method === 'POST') {
       const { ids } = (await readJson(request, 2_000_000)) ?? {};

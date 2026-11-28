@@ -377,7 +377,9 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const savedNote = await get(base + '/' + secondId);
       assert.equal((await put(base + '/' + secondId, { content: '## 可读标题\n\n![附件](./assets/test.png)\n\n**正文** 与 [链接](https://example.com) Markdown',
         revision: savedNote.revision })).status, 200);
-      const filtered = await get(base + '?collection=unfiled&tag=' + tag.id + '&q=assets/test.png');
+      const scope = base + '?collection=unfiled&tag=' + tag.id + '&q=';
+      assert.ok(!(await get(scope + 'assets/test.png')).notes.some(note => note.id === secondId));
+      const filtered = await get(scope + encodeURIComponent('正文'));
       const excerpt = filtered.notes.find(note => note.id === secondId).excerpt;
       assert.equal(excerpt.replace(/\s+/g, ' '), '可读标题 正文 与 链接 Markdown');
       assert.equal(excerpt, '可读标题\n正文 与 链接 Markdown');
@@ -470,6 +472,45 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await get(noteRoute)).content, '正文第 99 次');
       assert.equal((await get(workRoute)).content, '正文第 99 次');
       assert.equal((await get(topicRoute + '?article=' + article.id)).article.blocks[0].markdown, '正文第 99 次');
+    });
+    await t.test('原生 JSON 作品笔记和知识接口保留图片宽度及并发版本', async () => {
+      const noteId = randomUUID();
+      const knowledge = '/api/knowledge/' + noteId;
+      const uploadResponse = await request(knowledge + '/assets', {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
+      });
+      assert.equal(uploadResponse.status, 201);
+      const { attachmentId, name } = await uploadResponse.json();
+      const document = { type: 'doc', content: [{ type: 'paragraph', content: [
+        { type: 'text', text: '原生接口检索' },
+        { type: 'image', attrs: { attachmentId, name, width: 224 } },
+      ] }] };
+      const knowledgeRoute = knowledge + '/document';
+      const result = await put(knowledgeRoute, { document, revision: null });
+      assert.equal(result.status, 200);
+      const saved = await result.json();
+      assert.deepEqual((await (await request(knowledgeRoute)).json()).document, saved.document);
+      assert.equal(saved.document.content[0].content[1].attrs.width, 224);
+      assert.equal((await put(knowledgeRoute, { document, revision: null })).status, 409);
+      const search = await (await request('/api/knowledge?q=' + encodeURIComponent('原生接口检索'))).json();
+      assert.equal(search.notes.find(note => note.id === noteId).excerpt, '原生接口检索');
+
+      const [work] = await (await request('/api/works')).json();
+      const workPath = '/api/works/' + work.id + '/note';
+      const workRoute = workPath + '/document';
+      const current = await (await request(workRoute)).json();
+      assert.equal((await put(workRoute, { document, revision: current.revision })).status, 400);
+      const workUpload = await request(workPath + '/assets', {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
+      });
+      assert.equal(workUpload.status, 201);
+      const workImage = await workUpload.json();
+      Object.assign(document.content[0].content[1].attrs, {
+        attachmentId: workImage.attachmentId, name: workImage.name,
+      });
+      const updated = await put(workRoute, { document, revision: current.revision });
+      assert.equal(updated.status, 200, await updated.clone().text());
+      assert.equal((await (await request(workRoute)).json()).document.content[0].content[1].attrs.width, 224);
     });
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {

@@ -1,9 +1,14 @@
 import { topicIndex } from './topics.mjs';
 import { saveAnnotations } from './spacetime.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { markdownExcerpt, NoteError, renderNoteMarkdown } from './note-files.mjs';
+import { NoteError, renderNoteMarkdown } from './note-files.mjs';
+import { checkDocument } from './personal-document-schema.mjs';
 import { knowledgeDocument } from './personal-store.mjs';
 import { exportNoteContent, imageLimit, noteLimit } from './note-storage.mjs';
+
+const plainText = node => node.textBetween(0, node.content.size, '\n',
+  child => ['hardBreak', 'softBreak'].includes(child.type.name) ? ' ' : '');
+const excerpt = text => Array.from(text.trim().replace(/[^\S\n]+/g, ' ').replace(/\n+/g, '\n')).slice(0, 120).join('');
 
 const kinds = new Set(['knowledge', 'work', 'work-note']);
 const idPattern = /^[a-zA-Z0-9_-]{1,100}$/;
@@ -53,6 +58,11 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     if (!document) throw new Error('知识条目缺少正文');
     return document.content;
   }
+  function structuredContent(note) {
+    const saved = store.readStructuredDocument(knowledgeDocument(note.id));
+    if (!saved) throw new Error('知识条目缺少正文');
+    return saved.document;
+  }
   function targets(state, works) {
     return new Map([
       ...state.notes.map(note => ({ type: 'knowledge', id: note.id, title: note.title })),
@@ -72,9 +82,9 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         if (titleMatches) results.push(entry);
         continue;
       }
-      const text = await content(notes.get(entry.id));
+      const text = plainText(checkDocument(structuredContent(notes.get(entry.id))));
       if (titleMatches || text.toLowerCase().includes(query)) {
-        results.push({ ...entry, excerpt: markdownExcerpt(text) });
+        results.push({ ...entry, excerpt: excerpt(text) });
       }
     }
     return results;
@@ -129,10 +139,10 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     }
     const results = [];
     for (const note of notes) {
-      const text = await content(note);
+      const text = plainText(checkDocument(structuredContent(note)));
       if (query && !note.title.toLowerCase().includes(query) && !text.toLowerCase().includes(query) &&
           !note.tagIds.some(id => paths.get(id)?.includes(query))) continue;
-      results.push({ ...note, excerpt: markdownExcerpt(text) });
+      results.push({ ...note, excerpt: excerpt(text) });
     }
     results.reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const target = catalogue.get(relatedTo);
@@ -235,18 +245,22 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       return send(response, 200, { references: index.memberships.get(membership[1]) ?? [],
         impact: await topicImpact(membership[1], state.notes, index) });
     });
-    const match = /^\/api\/knowledge\/([a-z0-9-]{36})(?:\/(assets|export\.md|export\.zip|metadata)(?:\/([a-z0-9.-]+))?)?$/.exec(path);
+    const match = /^\/api\/knowledge\/([a-z0-9-]{36})(?:\/(assets|document|export\.md|export\.zip|metadata)(?:\/([a-z0-9.-]+))?)?$/.exec(path);
     if (!match) fail(404, '找不到知识库接口');
     const [, id, suffix, name] = match;
+    if (name && suffix !== 'assets') fail(404, '找不到知识库接口');
     const noteUrl = `/api/knowledge/${id}`;
-    if (method === 'GET' && !suffix) {
+    if (method === 'GET' && (!suffix || suffix === 'document')) {
       const state = await read();
       const note = find(state.notes, id);
-      const text = await content(note);
       const catalogue = targets(state, await readWorks());
       const links = related(state, catalogue, `knowledge:${id}`);
-      return send(response, 200, { ...note, content: text, metadataVersion: metadataVersion(note, links),
-        html: renderNoteMarkdown(text, `${noteUrl}/assets`), related: await describeTargets(state, links) });
+      const body = suffix === 'document' ? { document: structuredContent(note) } : (() => {
+        const text = content(note);
+        return { content: text, html: renderNoteMarkdown(text, `${noteUrl}/assets`) };
+      })();
+      return send(response, 200, { ...note, ...body, metadataVersion: metadataVersion(note, links),
+        related: await describeTargets(state, links) });
     }
     if (method === 'GET' && suffix === 'assets' && name) {
       const { bytes, type } = store.loadImage(knowledgeDocument(id), name);
@@ -255,8 +269,8 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     }
     if (method === 'POST' && suffix === 'assets' && !name) {
       const bytes = await readBody(request, imageLimit);
-      const asset = await queueWrite(() => store.upload(knowledgeDocument(id), bytes, request.headers['content-type']));
-      return send(response, 201, { path: asset });
+      const asset = await queueWrite(() => store.uploadDocumentImage(knowledgeDocument(id), bytes, request.headers['content-type']));
+      return send(response, 201, asset);
     }
     if (method === 'GET' && !name && ['export.md', 'export.zip'].includes(suffix)) {
       const note = find((await read()).notes, id);
@@ -266,10 +280,23 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         'Content-Disposition': `attachment; filename="knowledge.${zip ? 'zip' : 'md'}"; filename*=UTF-8''${encodeURIComponent('知识条目')}.${zip ? 'zip' : 'md'}` });
       return response.end(bytes);
     }
-    if (method === 'PUT' && !suffix) {
+    if (method === 'PUT' && (!suffix || suffix === 'document')) {
       const input = await readJson(request, noteLimit * 6 + 512 * 1024);
-      if (typeof input?.content !== 'string' || !input.content.trim()) fail(400, '请填写 Markdown 正文');
-      if (Buffer.byteLength(input.content) > noteLimit) fail(413, '知识正文不能超过 512 KB');
+      const structured = suffix === 'document';
+      const source = structured ? input?.document : input?.content;
+      if (structured) {
+        if (source?.type !== 'doc') fail(400, '正文格式无效');
+        if (Buffer.byteLength(JSON.stringify(source)) > noteLimit) fail(413, '知识正文不能超过 512 KB');
+        let node;
+        try { node = checkDocument(source); }
+        catch { fail(400, '正文格式无效'); }
+        let image = false;
+        node.descendants(child => { if (child.type.name === 'image' && child.attrs.attachmentId) image = true; });
+        if (!plainText(node).trim() && !image) fail(400, '请填写正文');
+      } else {
+        if (typeof source !== 'string' || !source.trim()) fail(400, '请填写 Markdown 正文');
+        if (Buffer.byteLength(source) > noteLimit) fail(413, '知识正文不能超过 512 KB');
+      }
       return queueWrite(async () => {
         const state = await read();
         const previous = state.notes.find(item => item.id === id);
@@ -286,7 +313,9 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         const links = await describeTargets(state, related(state, catalogue, own));
         if (previous) Object.assign(previous, note);
         else state.notes.push(note);
-        write(state, { id, revision, source: input.content });
+        write(state, { id, revision, source });
+        if (structured) return send(response, 200, { ...note, document: structuredContent(note), related: links,
+          metadataVersion: metadataVersion(note, links) });
         return send(response, 200, { ...note, content: input.content, related: links,
           metadataVersion: metadataVersion(note, links), html: renderNoteMarkdown(input.content, `${noteUrl}/assets`) });
       });

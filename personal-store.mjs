@@ -37,6 +37,12 @@ export function personalStore(db) {
     return 'assets/' + name;
   }
 
+  function uploadDocumentImage(owner, bytes, type) {
+    const path = upload(owner, bytes, type);
+    const name = path.slice('assets/'.length);
+    return { path, name, attachmentId: image(owner, name, true) };
+  }
+
   function loadImage(owner, name, draft = true) {
     const id = image(owner, name, draft);
     const row = id && get('SELECT bytes, mime FROM images WHERE id = ?', id);
@@ -249,7 +255,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
+    upload, uploadDocumentImage, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
