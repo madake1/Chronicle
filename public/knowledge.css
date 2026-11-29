@@ -59,23 +59,34 @@
 .knowledge-row-open { border: 0; padding-block: .45rem .8rem; }
 #reader { min-width: 0; }
 .reader-paper {
-  background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--accent);
+  position: relative; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--accent);
   border-radius: .65rem; padding: clamp(1rem, 4vw, 2.55rem);
 }
 .reader-heading, #reader .note-preview, .reader-references { max-inline-size: 43rem; margin-inline: auto; }
 .reader-heading h2 { font-size: clamp(1.55rem, 3.5vw, 2.55rem); margin: 0; line-height: 1.22; overflow-wrap: anywhere; }
 .reader-meta { margin-top: .65rem; }
 .knowledge-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-.reader-actions { align-items: center; margin-top: 1rem; gap: .35rem; }
-.reader-actions > button, .reader-actions > .topic-menu > summary { font-size: .85rem; padding: .3rem .6rem; }
-.reader-actions .reader-edit { color: var(--accent); background: var(--soft); border-color: transparent; font-weight: 650; }
-.reader-actions > button:last-child { margin-inline-start: auto; }
+.reader-title-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .55rem; padding-inline-end: max(0px, calc(2.55rem - clamp(1rem, 4vw, 2.55rem))); }
+.reader-actions { display: flex; align-items: center; gap: .15rem; }
+.reader-actions > button, .reader-actions > .topic-menu > summary, .reader-collapse {
+  color: var(--muted); background: transparent; border: 0; border-radius: .35rem; min-height: 2rem;
+}
+.reader-actions > button, .reader-actions > .topic-menu > summary { font-size: .89rem; padding: .3rem .5rem; white-space: nowrap; }
+.reader-menu > summary { font-weight: 700; }
+.reader-actions > button:hover, .reader-actions > .topic-menu > summary:hover, .reader-collapse:hover {
+  color: var(--accent); background: var(--soft);
+}
+.reader-collapse { position: absolute; inset: .48rem .48rem auto auto; display: grid; place-items: center; width: 2rem; padding: 0; }
+.reader-collapse::before { content: ''; width: .48rem; height: .48rem; border: solid currentColor; border-width: 2px 2px 0 0; transform: translateY(.12rem) rotate(-45deg); }
 #reader .note-preview { margin-block: clamp(1.1rem, 3vw, 2rem); padding: 0; font-size: 1.04rem; line-height: 1.8; }
 #reader .note-preview img { margin-block: .6rem; }
 #reader .note-preview table { display: block; overflow-x: auto; }
 .reader-references { display: flex; flex-wrap: wrap; gap: 1rem 2rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 .reader-section { flex: 1 1 13rem; min-width: 0; }
 .reader-section h3 { margin-block: 0 .35rem; font-size: .85rem; color: var(--muted); }
+.reader-section-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem .6rem; }
+.reader-section-heading button { color: var(--accent); background: transparent; border: 0; padding: .15rem .35rem; font-size: .82rem; }
+.reader-section-heading button:hover { background: var(--soft); }
 .knowledge-memberships, .reader-targets { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: start; font-size: .9rem; }
 .reader-targets button { font-size: .85rem; padding: .22rem .45rem; white-space: normal; text-align: start; }
 @media (max-width: 820px) {
@@ -90,7 +101,7 @@
   .knowledge-index { position: static; }
   .knowledge-index .record-navigation { display: flex; flex-wrap: wrap; margin: 0 0 .55rem; padding-bottom: .45rem; }
   #tag-tree { max-height: 12rem; }
-  .reader-actions > button:last-child { margin-inline-start: 0; }
+  .reader-title-row { padding-inline-end: 1.55rem; }
 }
 #related-preview{padding:1rem}
 .knowledge-choices{max-height:11rem;overflow:auto}

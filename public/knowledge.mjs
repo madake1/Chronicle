@@ -292,8 +292,10 @@ async function showNote(id, { external = false } = {}) {
   article.innerHTML = note.html;
   const topics = el('section', null, 'reader-section');
   const topicList = el('div', null, 'knowledge-memberships');
-  topics.append(el('h3', '所属专题'), topicList);
-  const addToTopic = button('加入专题文章', () => { void chooseArticle(id, renderMembership); });
+  const topicHeading = el('div', null, 'reader-section-heading');
+  const addToTopic = button('＋ 加入专题', () => { void chooseArticle(id, renderMembership); });
+  topicHeading.append(el('h3', '所属专题'), addToTopic);
+  topics.append(topicHeading, topicList);
   async function renderMembership() {
     try {
       const { references } = await json(`${base}/${id}/topics`);
@@ -312,7 +314,10 @@ async function showNote(id, { external = false } = {}) {
       if (reader.contains(topicList) && !reader.hidden) topicList.textContent = error.message;
     }
   }
-  const close = button('收起', () => closeReader(true));
+  const close = button('', () => closeReader(true));
+  close.className = 'reader-collapse';
+  close.title = '收起';
+  close.setAttribute('aria-label', '收起');
   close.setAttribute('aria-controls', 'reader');
   close.setAttribute('aria-expanded', 'true');
   const remove = button('删除知识', async () => {
@@ -337,16 +342,19 @@ async function showNote(id, { external = false } = {}) {
       if (error.name !== 'AbortError') report(error);
     } finally { exporting = false; }
   }
-  const exports = toolsMenu('导出', [
-    button('HTML', () => exportNote('html')),
-    button('PDF', () => exportNote('pdf')),
-    button('Markdown', () => exportNote('md')),
-    button('Markdown ZIP', () => exportNote('zip')),
-  ]);
-  const actions = el('div', null, 'knowledge-actions reader-actions');
-  const edit = button('编辑知识', () => editBody(note));
-  edit.className = 'reader-edit';
-  actions.append(edit, addToTopic, exports, toolsMenu('更多', [remove]), close);
+  const menu = toolsMenu('⋯', [
+    button('导出 HTML', () => exportNote('html')),
+    button('导出 PDF', () => exportNote('pdf')),
+    button('导出 Markdown', () => exportNote('md')),
+    button('导出 Markdown ZIP', () => exportNote('zip')),
+    remove,
+  ], 'reader-menu');
+  menu.querySelector('summary').setAttribute('aria-label', '更多操作');
+  remove.className = 'topic-danger';
+  const actions = el('div', null, 'reader-actions');
+  const edit = button('编辑', () => editBody(note));
+  edit.setAttribute('aria-label', '编辑知识');
+  actions.append(edit, menu);
 
   const links = el('section', null, 'reader-section');
   if (note.related.length) {
@@ -364,9 +372,11 @@ async function showNote(id, { external = false } = {}) {
   for (const name of names) meta.append(el('span', name, 'knowledge-tag'));
   meta.append(time);
   const header = el('header', null, 'reader-heading');
-  header.append(heading, meta, actions);
+  const titleRow = el('div', null, 'reader-title-row');
+  titleRow.append(heading, actions);
+  header.append(titleRow, meta);
   const paper = el('div', null, 'reader-paper');
-  paper.append(header, article);
+  paper.append(header, close, article);
   const references = el('footer', null, 'reader-references');
   references.append(topics);
   if (note.related.length) references.append(links);
