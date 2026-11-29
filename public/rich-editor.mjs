@@ -67,6 +67,8 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
         const copied = items.getData(copyType);
         if (copied) {
           event.preventDefault();
+          const active = generation;
+          pending++;
           void (async () => {
             const { url, alt } = JSON.parse(copied);
             const source = new URL(url, location.origin);
@@ -76,8 +78,10 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
             }
             const response = await fetch(source);
             if (!response.ok) throw new Error('无法读取原图片');
-            await insertFiles([new File([await response.blob()], alt || '插图', { type: response.headers.get('Content-Type') })]);
-          })().catch(onError);
+            const bytes = await response.blob();
+            if (generation !== active || editor.isDestroyed) return;
+            await insertFiles([new File([bytes], alt || '插图', { type: response.headers.get('Content-Type') })]);
+          })().catch(onError).finally(() => { pending--; });
           return true;
         }
         return handleFiles(event, [...items.files].filter(file => file.type.startsWith('image/')));
@@ -116,7 +120,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
   markdownFile.onchange = async () => {
     const file = markdownFile.files[0];
     markdownFile.value = '';
-    if (!file) return;
+    if (!file || !editor.isEditable) return;
     const active = generation;
     pending++;
     try {
@@ -181,8 +185,8 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     if (!editor.isEditable || !files.length) return;
     const active = generation;
     pending++;
+    const nodes = [];
     try {
-      const nodes = [];
       for (const file of files) {
         const attrs = await upload(file);
         if (generation !== active || editor.isDestroyed) {
@@ -195,7 +199,14 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
           alt: file.name.replace(/\.[^.]+$/, '').trim() || '插图',
         } });
       }
-      editor.chain().focus().insertContentAt(Math.min(editor.state.doc.content.size, position), nodes).run();
+      if (!editor.chain().focus().insertContentAt(Math.min(editor.state.doc.content.size, position), nodes).run()) {
+        throw new Error('无法插入图片');
+      }
+    } catch (error) {
+      for (const { attrs } of nodes) {
+        if (drafts.delete(attrs.name)) release(attrs.name);
+      }
+      throw error;
     } finally {
       pending--;
     }

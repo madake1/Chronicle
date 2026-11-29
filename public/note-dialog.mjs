@@ -65,7 +65,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     editorHost.hidden = !loaded || !editing;
     if (fields) {
       fields.hidden = !loaded || !editing;
-      fields.disabled = busy;
+      fields.disabled = fields.inert = busy;
     }
     preview.hidden = !loaded || editing;
     controls.edit.hidden = !loaded || editing;
@@ -179,7 +179,8 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     }
   });
   controls.save.onclick = () => run(async () => {
-    if (editor.pending()) throw new Error('图片仍在上传');
+    if (editor.pending()) throw new Error('请等待图片上传或 Markdown 导入完成');
+    if (current.metadata?.pending()) throw new Error('请等待标签创建完成');
     const metadata = current.metadata?.value();
     const note = await (await noteRequest(current.url + '/document', {
       method: 'PUT',

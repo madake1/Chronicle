@@ -1,7 +1,7 @@
 import { checkDocument } from './personal-document-schema.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { documentMarkdown, markdownDocument } from './personal-document.mjs';
+import { documentMarkdownExport, markdownDocument } from './personal-document.mjs';
 
 test('Markdown token conversion retains structure, marks and owner-resolved image identity', () => {
   const name = '12345678-aaaa-bbbb-cccc-123456789012.png';
@@ -13,7 +13,7 @@ test('Markdown token conversion retains structure, marks and owner-resolved imag
   assert.equal(document.content[1].content[0].content[0].marks[0].type, 'bold');
   assert.equal(document.content[2].content[0].content[1].attrs.align, 'right');
   assert.deepEqual(document.content[3].content[0].attrs, { attachmentId: 'asset-id', name, alt: '说明', title: null });
-  assert.match(documentMarkdown(document, () => 'asset-id'), /\| A \| B \|/);
+  assert.match(documentMarkdownExport(document), /\| A \| B \|/);
   assert.throws(() => markdownDocument('![图](assets/' + name + ')'), /找不到正文附件/);
 });
 
@@ -25,7 +25,7 @@ test('actual ProseMirror schema accepts soft and hard breaks, code blocks, image
   ].join('\n');
   const document = markdownDocument(source);
   const parsed = checkDocument(document);
-  const roundtrip = checkDocument(markdownDocument(documentMarkdown(document)));
+  const roundtrip = checkDocument(markdownDocument(documentMarkdownExport(document)));
   assert.ok(parsed.eq(roundtrip));
   assert.equal(parsed.child(0).child(1).type.name, 'softBreak');
   assert.equal(parsed.child(0).child(3).type.name, 'hardBreak');
@@ -47,15 +47,15 @@ test('Markdown preserves blank notes, ordered offsets and literal markup', () =>
   ];
   for (const source of samples) {
     const document = markdownDocument(source);
-    assert.deepEqual(markdownDocument(documentMarkdown(document)), document);
+    assert.ok(checkDocument(markdownDocument(documentMarkdownExport(document))).eq(checkDocument(document)));
   }
 });
 
 test('Markdown preserves external image sources and literal HTML as text', () => {
   const image = markdownDocument('![外链](https://example.com/image.png)');
   assert.equal(image.content[0].content[0].attrs.src, 'https://example.com/image.png');
-  assert.deepEqual(markdownDocument(documentMarkdown(image)), image);
+  assert.ok(checkDocument(markdownDocument(documentMarkdownExport(image))).eq(checkDocument(image)));
   const document = markdownDocument('<img src=x onerror=alert(1)>');
   assert.equal(checkDocument(document).textContent, '<img src=x onerror=alert(1)>');
-  assert.deepEqual(markdownDocument(documentMarkdown(document)), document);
+  assert.ok(checkDocument(markdownDocument(documentMarkdownExport(document))).eq(checkDocument(document)));
 });

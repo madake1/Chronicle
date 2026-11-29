@@ -242,6 +242,7 @@ function editBody(note = null, onSave) {
     metadata: {
       load: value => loadMetadata(id, value),
       value: metadataInput,
+      pending: () => metadata?.addingTag,
       dirty: () => {
         try { return JSON.stringify(metadataInput()) !== metadata.initial; }
         catch { return true; }
@@ -465,13 +466,19 @@ $('tag-search').oninput = metadataChoices;
 $('target-search').oninput = searchTargets;
 $('relation-fields').ontoggle = searchTargets;
 $('inline-add').onclick = async () => {
+  const active = metadata;
+  if (active.addingTag) return;
+  active.addingTag = true;
   try {
     const tag = await changeTag('', 'POST', { name: $('inline-tag').value, parentId: $('inline-parent').value || null });
-    metadata.tags.add(tag.id);
+    if (metadata !== active) return;
+    active.tags.add(tag.id);
     $('inline-tag').value = $('tag-search').value = '';
     options($('inline-parent'), '无上级');
     metadataChoices();
-  } catch (error) { $('metadata-error').textContent = error.message; }
+  } catch (error) {
+    if (metadata === active) $('metadata-error').textContent = error.message;
+  } finally { active.addingTag = false; }
 };
 const exportDialog = $('content-export-dialog');
 const exportOptions = $('content-export-options');

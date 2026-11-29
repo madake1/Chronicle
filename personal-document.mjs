@@ -201,16 +201,6 @@ function blockMarkdown(node) {
   }
 }
 
-// Reparse the generated Markdown and reject any semantic change. This is also
-// the preflight check for content that needs explicit migration treatment.
-export function documentMarkdown(document, resolveImage) {
-  const source = blockMarkdown(document);
-  if (!checkDocument(markdownDocument(source, resolveImage)).eq(checkDocument(document))) {
-    throw new Error('正文无法无损转换为 Markdown');
-  }
-  return source;
-}
-
 // Content exports intentionally omit formatting that Markdown cannot encode.
 // Callers package the resolved local attachments separately.
 export function documentMarkdownExport(document) {

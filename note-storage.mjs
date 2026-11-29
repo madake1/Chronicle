@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { zipSync } from 'fflate';
-import { NoteError, referencedImages, renderNoteMarkdown } from './note-files.mjs';
+import { NoteError, referencedImages } from './note-files.mjs';
 import { checkDocument, escapeHtml, renderPersonalDocument } from './personal-document-schema.mjs';
 import { documentMarkdownExport } from './personal-document.mjs';
 import { blockDocument, knowledgeDocument, overviewDocument, workDocument } from './personal-store.mjs';
@@ -13,11 +13,6 @@ import { blockDocument, knowledgeDocument, overviewDocument, workDocument } from
 export const noteLimit = 512 * 1024;
 export const imageLimit = 8 * 1024 * 1024;
 
-export function loadNote(store, work) {
-  const saved = store.readDocument(workDocument(work.id));
-  if (!saved) return { content: '', revision: null, html: '' };
-  return { ...saved, html: renderNoteMarkdown(saved.content, `/api/works/${work.id}/note/assets`) };
-}
 export async function exportNote(store, work, zip) {
   if (zip) return exportNotes(store, [work], false);
   const saved = store.readStructuredDocument(workDocument(work.id));

@@ -174,8 +174,9 @@ export async function mountTopics(root, params, editKnowledge) {
   async function topicForm(existing) {
     const { createRichEditor } = await import('/rich-editor.js');
     let changed = false;
+    let saving = false;
     const pane = dialog(existing ? '编辑专题' : '新建专题',
-      () => !changed || confirm('放弃未保存的专题修改？'));
+      () => !saving && (!changed || confirm('放弃未保存的专题修改？')));
     const warn = event => {
       if (!changed) return;
       event.preventDefault();
@@ -211,16 +212,27 @@ export async function mountTopics(root, params, editKnowledge) {
     form.oninput = () => { changed = true; };
     form.onsubmit = async event => {
       event.preventDefault();
-      save.disabled = true;
+      if (saving) return;
+      if (introduction.pending()) {
+        notice.textContent = '请等待图片上传或 Markdown 导入完成';
+        return;
+      }
+      saving = true;
+      form.inert = true;
+      introduction.setEditable(false);
+      notice.textContent = '';
       try {
-        if (introduction.pending()) throw new Error('图片仍在上传');
         const result = await readJson(endpoint, existing ? 'PUT' : 'POST', { id: draftId, title: title.value, overviewDocument: introduction.getDocument(),
           cover: cover.value, workIds: [...works.keys()], version: existing?.version });
         changed = false;
         pane.close();
         navigate(result.id, articleId);
       } catch (error) { notice.textContent = error.message; }
-      finally { save.disabled = false; }
+      finally {
+        saving = false;
+        form.inert = false;
+        if (pane.open) introduction.setEditable(true);
+      }
     };
     pane.append(form);
     pane.showModal();
@@ -340,6 +352,7 @@ export async function mountTopics(root, params, editKnowledge) {
     state.setAttribute('role', 'status');
     const savedScroll = window.scrollY;
     const views = new Map();
+    let saved = false;
     function changed() { dirty = true; state.textContent = '有未保存的修改'; }
     title.oninput = changed;
 
@@ -399,6 +412,7 @@ export async function mountTopics(root, params, editKnowledge) {
         labelReference();
         unit.append(label);
         controls.unshift(action('替换引用', () => picker('knowledge', item => {
+          if (busy) return;
           Object.assign(block, { knowledgeId: item.id, hint: item.title || '', deleted: false });
           labelReference();
           changed();
@@ -413,6 +427,7 @@ export async function mountTopics(root, params, editKnowledge) {
       return { node: unit, editor, target, menu: trigger, up, down };
     }
     function insert(index, block) {
+      if (busy) return;
       units.splice(index, 0, { id: crypto.randomUUID(), ...block });
       changed();
       renderBlocks(index);
@@ -446,29 +461,40 @@ export async function mountTopics(root, params, editKnowledge) {
     }
 
     const tools = element('div', null, 'topic-tools article-edit-tools');
-    const save = action('保存文章', () => {
+    const save = action('保存文章', async () => {
+      if (busy) return;
       if ([...views.values()].some(view => view.editor?.pending())) {
-        report(new Error('图片仍在上传'));
+        report(new Error('请等待图片上传或 Markdown 导入完成'));
         return;
       }
       const blocks = units.map(({ deleted, ...block }) => {
         const editor = views.get(block.id).editor;
         return editor ? { ...block, document: editor.getDocument() } : block;
       });
-      void mutate(articleEndpoint, 'PUT', { version: topic.version, title: title.value, blocks },
+      closeToolMenu();
+      save.disabled = cancel.disabled = title.disabled = paper.inert = true;
+      for (const view of views.values()) view.editor?.setEditable(false);
+      await mutate(articleEndpoint, 'PUT', { version: topic.version, title: title.value, blocks },
         () => {
+          saved = true;
           for (const view of views.values()) view.editor?.destroy();
           navigate(topicId, articleId, blockId);
         });
+      if (!saved) {
+        save.disabled = cancel.disabled = title.disabled = paper.inert = false;
+        for (const view of views.values()) view.editor?.setEditable(true);
+      }
     });
     save.className = 'primary';
-    tools.append(state, save, action('取消编辑', () => {
+    const cancel = action('取消编辑', () => {
+      if (busy) return;
       if (dirty && !confirm('放弃未保存的修改？')) return;
       dirty = false;
       for (const view of views.values()) view.editor?.destroy();
       renderDetail();
       window.scrollTo(0, savedScroll);
-    }));
+    });
+    tools.append(state, save, cancel);
     container.classList.add('topic-editing');
     status.textContent = '';
     closeToolMenu();
@@ -613,7 +639,7 @@ export async function mountTopics(root, params, editKnowledge) {
   try {
     if (!topicId) await shelf();
     else {
-      topic = await readJson(endpoint + '?format=json' + (articleId ? '&article=' + encodeURIComponent(articleId) : ''));
+      topic = await readJson(endpoint + (articleId ? '?article=' + encodeURIComponent(articleId) : ''));
       renderDetail();
     }
   } catch (error) {

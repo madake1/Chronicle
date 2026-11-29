@@ -10,7 +10,7 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { atomicWrite } from './atomic-write.mjs';
 import { NoteError } from './note-files.mjs';
-import { exportNote, exportNotes, imageLimit, loadNote, noteLimit, sendMarkdownZip, sendStandaloneExport } from './note-storage.mjs';
+import { exportNote, exportNotes, imageLimit, noteLimit, sendMarkdownZip, sendStandaloneExport } from './note-storage.mjs';
 import { openLibrary } from './personal-library.mjs';
 import { markdownDocument } from './personal-document.mjs';
 import { renderPersonalDocument } from './personal-document-schema.mjs';
@@ -168,8 +168,7 @@ async function handleNote(request, response, id, suffix, name) {
   if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
     const work = findWork(await readWorks());
-    if (suffix === 'document') return send(response, 200, readRichNote());
-    if (!suffix) return send(response, 200, await loadNote(store, work));
+    if (!suffix || suffix === 'document') return send(response, 200, readRichNote());
     if (['export.html', 'export.pdf'].includes(suffix)) {
       const owner = workDocument(id);
       const saved = store.readStructuredDocument(owner);
@@ -194,20 +193,16 @@ async function handleNote(request, response, id, suffix, name) {
   }
   if (request.method === 'PUT' && (!suffix || suffix === 'document')) {
     const note = await readJson(request, noteLimit * 6 + 4096);
-    const structured = suffix === 'document';
-    const content = structured ? note?.document : note?.content;
-    const validContent = structured ? content?.type === 'doc' : typeof content === 'string';
-    if (!validContent || (note.revision !== null &&
+    const content = note?.document;
+    if (content?.type !== 'doc' || (note.revision !== null &&
         (typeof note.revision !== 'string' || !/^[a-f0-9]{64}$/.test(note.revision)))) {
       throw new NoteError(400, '笔记内容或版本无效');
     }
-    if (Buffer.byteLength(structured ? JSON.stringify(content) : content) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
+    if (Buffer.byteLength(JSON.stringify(content)) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
     const saved = await queueWrite(async () => {
-      const works = await readWorks();
-      const work = findWork(works);
+      findWork(await readWorks());
       store.saveWorkNote(id, content, note.revision);
-      if (structured) return { ...readRichNote(), hasNote: true };
-      return { ...loadNote(store, work), hasNote: true };
+      return { ...readRichNote(), hasNote: true };
     });
     return send(response, 200, saved);
   }

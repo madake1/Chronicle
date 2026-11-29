@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, validateImage } from './note-files.mjs';
-import { documentFormatVersion, documentMarkdown, markdownDocument } from './personal-document.mjs';
+import { documentFormatVersion } from './personal-document.mjs';
 import { validatePersonalDocument } from './personal-document-schema.mjs';
 import { collectUnreferencedImages, stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
 
@@ -62,24 +62,13 @@ export function personalStore(db) {
     return { revision: row.revision, document: JSON.parse(row.body) };
   }
 
-  function readDocument(id) {
-    const saved = readStructuredDocument(id);
-    return saved && { revision: saved.revision, content: documentMarkdown(saved.document, name => image(id, name)) };
-  }
-
   function writeDocument(id, owners, source, revision = randomBytes(32).toString('hex')) {
     const resolve = name => image(id, name, true);
     let body, attachments;
     try {
-      if (typeof source === 'string') {
-        body = markdownDocument(source, resolve);
-        documentMarkdown(body, resolve);
-      } else {
-        body = source;
-      }
-      const validated = validatePersonalDocument(body, resolve);
+      const validated = validatePersonalDocument(source, resolve);
       attachments = validated.attachments;
-      if (typeof source !== 'string') body = validated.root.toJSON();
+      body = validated.root.toJSON();
     } catch (cause) {
       throw new NoteError(400, '正文无法保存：' + cause.message);
     }
@@ -189,13 +178,12 @@ export function personalStore(db) {
     });
   }
 
-  function readTopics({ bodies = false, overviews = false, structured = false } = {}) {
+  function readTopics({ bodies = false, overviews = false } = {}) {
     return all('SELECT * FROM topics ORDER BY position').map(row => {
-      const readBody = structured ? readStructuredDocument : readDocument;
-      const overview = overviews || bodies ? readBody(overviewDocument(row.id)) : null;
+      const overview = overviews || bodies ? readStructuredDocument(overviewDocument(row.id)) : null;
       if ((overviews || bodies) && !overview) throw new Error('专题缺少简介正文');
       return {
-        ...parse(row), id: row.id, ...(structured ? { overviewDocument: overview?.document } : { overview: overview?.content }),
+        ...parse(row), id: row.id, overviewDocument: overview?.document,
         workIds: all('SELECT original_work_id FROM topic_works WHERE topic_id = ? ORDER BY position', row.id).map(work => work.original_work_id),
         articles: all('SELECT id, title FROM articles WHERE topic_id = ? ORDER BY position', row.id).map(article => ({
           id: article.id, title: article.title,
@@ -204,10 +192,10 @@ export function personalStore(db) {
               if (block.kind === 'knowledge') return { id: block.id, type: block.kind, knowledgeId: block.original_knowledge_id,
                 hint: block.hint, ...(block.knowledge_id === null ? { deleted: true } : {}) };
               const owner = blockDocument(row.id, article.id, block.id);
-              const document = bodies ? readBody(owner) : get('SELECT revision FROM documents WHERE id = ?', owner);
+              const document = bodies ? readStructuredDocument(owner) : get('SELECT revision FROM documents WHERE id = ?', owner);
               if (!document) throw new Error('文章内容块缺少正文');
               return { id: block.id, type: block.kind, revision: document.revision,
-                ...(bodies ? structured ? { document: document.document } : { markdown: document.content } : {}) };
+                ...(bodies ? { document: document.document } : {}) };
             }),
         })),
       };
@@ -221,11 +209,10 @@ export function personalStore(db) {
         run('DELETE FROM topics WHERE id = ?', changedId);
         return;
       }
-      const { id, overview, overviewDocument: introduction, workIds, articles, ...metadata } = topic;
+      const { id, overviewDocument: introduction, workIds, articles, ...metadata } = topic;
       run(`INSERT INTO topics VALUES (?, COALESCE((SELECT MAX(position) + 1 FROM topics), 0), ?)
            ON CONFLICT(id) DO UPDATE SET metadata = excluded.metadata`, id, JSON.stringify(metadata));
-      const overviewSource = introduction ?? overview;
-      if (overviewSource !== undefined) writeDocument(overviewDocument(id), { topic: id }, overviewSource);
+      if (introduction !== undefined) writeDocument(overviewDocument(id), { topic: id }, introduction);
       run('DELETE FROM topic_works WHERE topic_id = ?', id);
       workIds.forEach((work, position) => run('INSERT INTO topic_works VALUES (?, ?, ?, ?)',
         id, work, get('SELECT id FROM works WHERE id = ?', work)?.id ?? null, position));
@@ -252,7 +239,7 @@ export function personalStore(db) {
                ON CONFLICT(topic_id, article_id, id) DO UPDATE SET position = excluded.position,
                  original_knowledge_id = excluded.original_knowledge_id, knowledge_id = excluded.knowledge_id, hint = excluded.hint`,
             id, article.id, block.id, ordinal, block.type, original, active, block.hint ?? null);
-          const source = block.document ?? block.markdown;
+          const source = block.document;
           if (block.type === 'markdown' && source !== undefined) {
             writeDocument(blockDocument(id, article.id, block.id), { topic: id, article: article.id, block: block.id },
               source, block.revision);
@@ -263,7 +250,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, uploadDocumentImage, discardDraftImage, loadImage, readDocument, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
+    upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };

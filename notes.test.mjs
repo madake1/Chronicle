@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
+import { documentMarkdownExport, markdownDocument } from './personal-document.mjs';
+import { checkDocument } from './personal-document-schema.mjs';
 
 test('作品笔记、图片及导出通过本机 API 往返', async t => {
   const root = await mkdtemp(join(tmpdir(), 'chronicle-notes-'));
@@ -34,6 +36,8 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     }
     let address = await start();
     const request = (path, options) => fetch(address + path, options);
+    const assets = new Map();
+    const fixture = source => markdownDocument(source, name => assets.get(name));
     const put = (path, value) => request(path, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
     });
@@ -55,24 +59,25 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     assert.equal((await upload(Buffer.from('<svg/>'))).status, 415);
     const uploaded = await upload(png);
     assert.equal(uploaded.status, 201);
-    const { path: image } = await uploaded.json();
+    const { path: image, name, attachmentId } = await uploaded.json();
+    assets.set(name, attachmentId);
     assert.equal((await (await request(path)).json()).revision, null);
     const content = `# 笔记\n\n<svg onload=alert(1)>\n\n[坏链接](javascript:alert(1))\n\n![插图][image]\n\n[image]: ./${image}\n`;
-    const response = await put(path, { content, revision: null });
+    const response = await put(path, { document: fixture(content), revision: null });
     assert.equal(response.status, 200);
     const saved = await response.json();
     assert.match(saved.html, /<h1>笔记<\/h1>/);
     assert.match(saved.html, /<img /);
     assert.ok(saved.html.includes(`${path}/${image}`));
     assert.doesNotMatch(saved.html, /<svg|href="javascript:/);
-    assert.equal((await put(path, { content: '旧页覆盖', revision: null })).status, 409);
+    assert.equal((await put(path, { document: fixture('旧页覆盖'), revision: null })).status, 409);
     assert.equal((await put('/api/works', works)).status, 200);
     const updated = await (await request('/api/works')).json();
     assert.equal(updated.at(-1).hasNote, saved.hasNote);
     assert.deepEqual(updated.at(-1).segments, []);
-    assert.equal(await (await request(path + '/export.md')).text(), saved.content);
+    assert.equal(await (await request(path + '/export.md')).text(), documentMarkdownExport(saved.document));
     const zip = unzipSync(new Uint8Array(await (await request(path + '/export.zip')).arrayBuffer()));
-    assert.equal(Buffer.from(zip['note.md']).toString(), saved.content);
+    assert.equal(Buffer.from(zip['note.md']).toString(), documentMarkdownExport(saved.document));
     assert.deepEqual(Buffer.from(zip[image]), png);
     assert.deepEqual(Buffer.from(await (await request(`${path}/${image}`)).arrayBuffer()), png);
     assert.equal((await request(`/api/works/${works[0].id}/note/${image}`)).status, 404);
@@ -83,11 +88,11 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     });
     assert.equal((await batch([])).status, 400);
     assert.equal((await batch([id, other.id])).status, 409);
-    assert.equal((await put(`/api/works/${other.id}/note`, { content: '第二份笔记', revision: null })).status, 200);
+    assert.equal((await put(`/api/works/${other.id}/note`, { document: fixture('第二份笔记'), revision: null })).status, 200);
     const bundle = await batch([id, other.id]);
     assert.equal(bundle.status, 200);
     const combined = unzipSync(new Uint8Array(await bundle.arrayBuffer()));
-    assert.equal(Buffer.from(combined['1 - 无年代作品/note.md']).toString(), saved.content);
+    assert.equal(Buffer.from(combined['1 - 无年代作品/note.md']).toString(), documentMarkdownExport(saved.document));
     assert.deepEqual(Buffer.from(combined[`1 - 无年代作品/${image}`]), png);
     const otherPath = Object.keys(combined).find(name => name.startsWith('2 - ') && name.endsWith('/note.md'));
     assert.equal(Buffer.from(combined[otherPath]).toString(), '第二份笔记');
@@ -109,17 +114,18 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     await t.test('知识录入、层级标签、双向关联及清理', async () => {
       const a = randomUUID(), b = randomUUID();
       const first = `${base}/${a}`, second = `${base}/${b}`;
-      assert.equal((await put(first, { content: '  ', revision: null })).status, 400);
+      assert.equal((await put(first, { document: fixture('  '), revision: null })).status, 400);
       const upload = await request(first + '/assets', {
         method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
       });
       assert.equal(upload.status, 201);
-      const { path: image } = await upload.json();
+      const { path: image, name, attachmentId } = await upload.json();
+      assets.set(name, attachmentId);
       const text = `# 历史材料\n\n![图片](${image})`;
-      assert.equal((await put(first, { content: text, revision: null })).status, 200);
-      assert.equal((await put(first, { content: '覆盖', revision: null })).status, 409);
+      assert.equal((await put(first, { document: fixture(text), revision: null })).status, 200);
+      assert.equal((await put(first, { document: fixture('覆盖'), revision: null })).status, 409);
       const longBody = '读书记录' + '摘'.repeat(140) + '索引末尾词';
-      assert.equal((await put(second, { content: longBody, revision: null })).status, 200);
+      assert.equal((await put(second, { document: fixture(longBody), revision: null })).status, 200);
       assert.match((await get(first)).html, /<h1>历史材料<\/h1>/);
       const files = unzipSync(new Uint8Array(await (await request(first + '/export.zip')).arrayBuffer()));
       assert.equal(Buffer.from(files['note.md']).toString(), text);
@@ -163,10 +169,10 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await remove(workLinks + '/' + b)).status, 200);
       assert.deepEqual((await get(second)).related.map(item => item.id), [a]);
       const beforeEdit = await get(first);
-      assert.equal((await put(first, { content: '此修改应整体失败', revision: beforeEdit.revision,
+      assert.equal((await put(first, { document: fixture('此修改应整体失败'), revision: beforeEdit.revision,
         metadata: { ...payload, version: beforeEdit.metadataVersion, tagIds: ['invalid'] } })).status, 400);
-      assert.equal((await get(first)).content, text);
-      assert.equal((await put(first, { content: text + '\n\n补充', revision: beforeEdit.revision,
+      assert.ok(checkDocument((await get(first)).document).eq(checkDocument(fixture(text))));
+      assert.equal((await put(first, { document: fixture(text + '\n\n补充'), revision: beforeEdit.revision,
         metadata: { ...payload, version: beforeEdit.metadataVersion, title: '史料摘录修订' } })).status, 200);
       assert.equal((await get(first)).title, '史料摘录修订');
       assert.deepEqual((await get(base)).notes.map(note => note.id), [b, a]);
@@ -186,7 +192,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await request(first + '/' + image)).status, 404);
       assert.deepEqual((await get(second)).related, []);
       assert.deepEqual((await get(survivingWork)).related, []);
-      assert.equal((await get(`/api/works/${other.id}/note`)).content, '第二份笔记');
+      assert.equal(checkDocument((await get(`/api/works/${other.id}/note`)).document).textContent, '第二份笔记');
       const database = new DatabaseSync(join(root, 'data', 'chronicle.sqlite'), { readOnly: true });
       try {
         assert.equal(database.prepare('SELECT count(*) AS count FROM relations').get().count, 0);
@@ -225,7 +231,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const extra = await addTag('其他标签');
       async function note(tagIds) {
         const route = `${base}/${randomUUID()}`;
-        assert.equal((await put(route, { content: '保留正文', revision: null,
+        assert.equal((await put(route, { document: fixture('保留正文'), revision: null,
           metadata: { title: '', tagIds, related: [], version: null } })).status, 200);
         return route;
       }
@@ -253,7 +259,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await remove(base + '/tags/' + top.id)).status, 200);
       assert.deepEqual((await get(duplicate)).tagIds, [extra.id]);
       assert.deepEqual((await get(inherits)).tagIds, []);
-      assert.equal((await get(inherits)).content, '保留正文');
+      assert.equal(checkDocument((await get(inherits)).document).textContent, '保留正文');
       assert.ok((await get(base + '?tag=untagged')).notes.some(note => inherits.endsWith('/' + note.id)));
       assert.deepEqual((await get(descendant)).tagIds, [leaf.id]);
       assert.equal((await get(base)).tags.find(tag => tag.id === child.id).parentId, null);
@@ -293,7 +299,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await put('/api/works', list.map(entry => ({ ...entry, segments: [] })))).status, 409);
       const metadata = { title: '', tagIds: [], related: [{ type: 'work', id }],
         annotations: [{ id: 'place', longitude: 0, latitude: 0 }], version: null };
-      assert.equal((await put(route, { content: '正文', revision: null, metadata })).status, 200);
+      assert.equal((await put(route, { document: fixture('正文'), revision: null, metadata })).status, 200);
       assert.equal((await rows()).filter(row => row.entityId === 'work:' + id).length, 2);
       assert.ok((await get('/api/spacetime?layer=work')).rows.every(row => row.entityType === 'work'));
       assert.deepEqual((await get('/api/spacetime?layer=knowledge')).rows.map(row => row.id), ['place']);
@@ -301,12 +307,12 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const note = await get(route);
       const updated = { ...metadata, title: '标题已改', version: note.metadataVersion,
         annotations: [{ id: 'place', longitude: 80, latitude: 0 }] };
-      assert.equal((await put(route, { content: note.content, revision: note.revision, metadata: updated })).status, 200);
-      assert.equal((await put(route, { content: note.content, revision: note.revision, metadata: { ...metadata, version: note.metadataVersion } })).status, 409);
+      assert.equal((await put(route, { document: note.document, revision: note.revision, metadata: updated })).status, 200);
+      assert.equal((await put(route, { document: note.document, revision: note.revision, metadata: { ...metadata, version: note.metadataVersion } })).status, 409);
       const currentNote = await get(route);
       const { annotations, ...oldClientMetadata } = updated;
       oldClientMetadata.version = currentNote.metadataVersion;
-      assert.equal((await put(route, { content: '旧客户端仍可写正文', revision: currentNote.revision,
+      assert.equal((await put(route, { document: fixture('省略时空标注仍可写正文'), revision: currentNote.revision,
         metadata: oldClientMetadata })).status, 200);
       const row = (await rows()).find(row => row.id === 'place');
       assert.equal(row.title, '标题已改');
@@ -342,7 +348,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const secondId = randomUUID();
       const tag = await addTag('专题回归标签');
       for (const note of [noteId, secondId]) {
-        assert.equal((await put(base + '/' + note, { content: '用于专题引用的 Markdown',
+        assert.equal((await put(base + '/' + note, { document: fixture('用于专题引用的 Markdown'),
           revision: null, metadata: { title: '', tagIds: [tag.id], related: [], version: null,
             annotations: [{ kind: 'point', start: 0, confidence: '确定', longitude: 0, latitude: 0 }] } })).status, 200);
       }
@@ -354,7 +360,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const second = await create(url + '/articles', { title: '第二篇', version: first.version });
       const article = url + '/articles/' + first.id;
       const other = url + '/articles/' + second.id;
-      const markdown = { id: randomUUID(), type: 'markdown', markdown: '**正文** <script>alert(1)</script>' };
+      const markdown = { id: randomUUID(), type: 'markdown', document: fixture('**正文** <script>alert(1)</script>') };
       const block = { id: randomUUID(), type: 'knowledge', knowledgeId: noteId, hint: '' };
       const repeat = { ...block, id: randomUUID() };
       assert.equal((await put(article, { version: second.version, blocks: [markdown, block, repeat] })).status, 200);
@@ -375,7 +381,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await get(base + '?topic=' + topic.id)).topicTitle, '测试专题');
       assert.equal((await request(base + '?collection=unknown')).status, 400);
       const savedNote = await get(base + '/' + secondId);
-      assert.equal((await put(base + '/' + secondId, { content: '## 可读标题\n\n![附件](./assets/test.png)\n\n**正文** 与 [链接](https://example.com) Markdown',
+      assert.equal((await put(base + '/' + secondId, { document: fixture('## 可读标题\n\n![附件](https://example.com/assets/test.png)\n\n**正文** 与 [链接](https://example.com) Markdown'),
         revision: savedNote.revision })).status, 200);
       const scope = base + '?collection=unfiled&tag=' + tag.id + '&q=';
       assert.ok(!(await get(scope + 'assets/test.png')).notes.some(note => note.id === secondId));
@@ -445,14 +451,14 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       let noteRevision = null;
       for (let index = 0; index < 100; index++) {
         const markdown = '正文第 ' + index + ' 次';
-        const workResult = await put(workRoute, { content: markdown, revision: workRevision });
+        const workResult = await put(workRoute, { document: fixture(markdown), revision: workRevision });
         assert.equal(workResult.status, 200);
         workRevision = (await workResult.json()).revision;
-        const noteResult = await put(noteRoute, { content: markdown, revision: noteRevision });
+        const noteResult = await put(noteRoute, { document: fixture(markdown), revision: noteRevision });
         assert.equal(noteResult.status, 200);
         noteRevision = (await noteResult.json()).revision;
         const result = await put(articleRoute, {
-          version: article.version, blocks: [{ id: blockId, type: 'markdown', markdown }],
+          version: article.version, blocks: [{ id: blockId, type: 'markdown', document: fixture(markdown) }],
         });
         assert.equal(result.status, 200);
         article = await result.json();
@@ -469,9 +475,9 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       } finally {
         database.close();
       }
-      assert.equal((await get(noteRoute)).content, '正文第 99 次');
-      assert.equal((await get(workRoute)).content, '正文第 99 次');
-      assert.equal((await get(topicRoute + '?article=' + article.id)).article.blocks[0].markdown, '正文第 99 次');
+      assert.equal(checkDocument((await get(noteRoute)).document).textContent, '正文第 99 次');
+      assert.equal(checkDocument((await get(workRoute)).document).textContent, '正文第 99 次');
+      assert.equal(checkDocument((await get(topicRoute + '?article=' + article.id)).article.blocks[0].document).textContent, '正文第 99 次');
     });
     await t.test('原生 JSON 作品笔记和知识接口保留图片宽度及并发版本', async () => {
       const noteId = randomUUID();
@@ -519,7 +525,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal(updated.status, 200, await updated.clone().text());
       assert.equal((await (await request(workRoute)).json()).document.content[0].content[1].attrs.width, 224);
     });
-    await t.test('专题原生简介和正文块授权各自的图片并保留引用顺序', async () => {
+    await t.test('新专题草稿附件事务与四类原生富文本重启回读', async () => {
       const create = async (path, input, status = 201) => {
         const response = await request(path, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
@@ -527,29 +533,68 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
         assert.equal(response.status, status);
         return response.json();
       };
-      const topic = await create('/api/topics', { title: '原生专题' });
-      const topicPath = '/api/topics/' + topic.id;
-      const article = await create(topicPath + '/articles', { version: topic.version, title: '文章' }, 200);
-      const articlePath = topicPath + '/articles/' + article.id;
-      const blockId = randomUUID();
-      const photo = async path => {
-        const response = await request(path + '/assets', {
+      const photo = async (path, draft = false, status = 201) => {
+        const response = await request(path + '/assets' + (draft ? '?draft=1' : ''), {
           method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
         });
-        assert.equal(response.status, 201);
+        assert.equal(response.status, status);
+        if (!response.ok) return;
         const { attachmentId, name } = await response.json();
         return { attachmentId, name, width: 200 };
       };
-      const body = attrs => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'image', attrs }] }] });
-      const overviewPhoto = await photo(topicPath);
-      const overview = await (await put(topicPath, { version: article.version, overviewDocument: body(overviewPhoto) })).json();
-      assert.equal(overview.version, article.version + 1);
+      const body = (attrs, text = '富文本回归') => ({ type: 'doc', content: [{ type: 'paragraph', content: [
+        { type: 'text', text, marks: [{ type: 'underline' },
+          { type: 'textColor', attrs: { color: '#123456' } }, { type: 'highlight', attrs: { color: '#ffe699' } }] },
+        { type: 'image', attrs },
+      ] }] });
+      const topicId = randomUUID();
+      const topicPath = '/api/topics/' + topicId;
+      const abandonedPath = '/api/topics/' + randomUUID();
+      await photo(topicPath, false, 404);
+      const overviewPhoto = await photo(topicPath, true);
+      const preview = topicPath + '/assets/' + overviewPhoto.name;
+      assert.deepEqual(Buffer.from(await (await request(preview)).arrayBuffer()), png);
+      assert.equal((await request(topicPath)).status, 404);
+      assert.equal((await request(abandonedPath + '/assets/' + overviewPhoto.name + '?draft=1')).status, 404);
+      await create('/api/topics', { id: topicId, title: '', overviewDocument: body(overviewPhoto) }, 400);
+      assert.equal((await request(preview)).status, 200);
+      await create('/api/topics', { id: randomUUID(), title: '越权', overviewDocument: body(overviewPhoto) }, 400);
+      const cancelled = await photo(abandonedPath, true);
+      const cancelledPreview = abandonedPath + '/assets/' + cancelled.name;
+      assert.equal(cancelled.attachmentId, overviewPhoto.attachmentId);
+      await create('/api/topics', { id: topicId, title: '事务失败', overviewDocument: body(cancelled) }, 400);
+      assert.equal((await request(topicPath)).status, 404);
+      assert.equal((await request(preview)).status, 200);
+      assert.equal((await remove(cancelledPreview)).status, 200);
+      assert.equal((await request(cancelledPreview)).status, 404);
+      const expired = await photo(abandonedPath, true);
+      const db = new DatabaseSync(join(root, 'data', 'chronicle.sqlite'));
+      try {
+        db.prepare('UPDATE draft_images SET expires_at = 0 WHERE name = ?').run(expired.name);
+        assert.equal((await request(abandonedPath + '/assets/' + expired.name)).status, 404);
+        const topic = await create('/api/topics', { id: topicId, title: '原生专题', overviewDocument: body(overviewPhoto) });
+        assert.equal(topic.version, 1);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM draft_images WHERE name IN (?, ?, ?)').get(overviewPhoto.name, expired.name, cancelled.name).n, 0);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM document_images WHERE name = ?').get(overviewPhoto.name).n, 1);
+      } finally { db.close(); }
+      assert.equal((await remove(preview)).status, 200);
+      assert.equal((await request(preview)).status, 200);
+      await photo(topicPath, true, 409);
+      const article = await create(topicPath + '/articles', { version: 1, title: '文章' }, 200);
+      const articlePath = topicPath + '/articles/' + article.id;
+      const blockId = randomUUID();
       const noteId = randomUUID();
-      assert.equal((await put('/api/knowledge/' + noteId, { revision: null, content: '知识原文' })).status, 200);
-      const reference = await create(articlePath + '/references', { version: overview.version, knowledgeId: noteId });
+      const knowledgePath = '/api/knowledge/' + noteId;
+      const knowledgePhoto = await photo(knowledgePath);
+      const knowledge = await (await put(knowledgePath, { revision: null, document: body(knowledgePhoto, '知识原文') })).json();
+      const reference = await create(articlePath + '/references', { version: article.version, knowledgeId: noteId });
       const blockPath = articlePath + '/blocks/' + blockId;
       const blockPhoto = await photo(blockPath);
       assert.equal(blockPhoto.attachmentId, overviewPhoto.attachmentId);
+      const workRoute = '/api/works/' + (await get('/api/works'))[0].id + '/note';
+      const workPhoto = await photo(workRoute);
+      const previousWork = await get(workRoute);
+      const work = await (await put(workRoute, { revision: previousWork.revision, document: body(workPhoto) })).json();
       const blocks = attrs => [
         { id: reference.id, type: 'knowledge', knowledgeId: noteId, hint: '' },
         { id: blockId, type: 'markdown', document: body(attrs) },
@@ -557,18 +602,18 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await put(articlePath, { version: reference.version, blocks: blocks(overviewPhoto) })).status, 400);
       const saved = await put(articlePath, { version: reference.version, blocks: blocks(blockPhoto) });
       assert.equal(saved.status, 200);
-      const detail = await get(topicPath + '?format=json&article=' + article.id);
-      assert.equal(detail.overviewDocument.content[0].content[0].attrs.width, 200);
+      const detail = await get(topicPath + '?article=' + article.id);
+      assert.equal(detail.overviewDocument.content[0].content[1].attrs.width, 200);
       assert.ok(detail.overviewHtml.includes(topicPath + '/assets/' + overviewPhoto.name));
       assert.match(detail.overviewHtml, /width="200"/);
       assert.ok(detail.article.blocks[1].html.includes(blockPath + '/assets/' + blockPhoto.name));
       assert.deepEqual(detail.article.blocks.map(block => block.id), [reference.id, blockId]);
       assert.equal(detail.article.blocks[0].knowledgeId, noteId);
-      assert.equal(detail.article.blocks[1].document.content[0].content[0].attrs.name, blockPhoto.name);
+      assert.equal(detail.article.blocks[1].document.content[0].content[1].attrs.name, blockPhoto.name);
       assert.equal((await put(articlePath, { version: reference.version, blocks: blocks(blockPhoto) })).status, 409);
       assert.deepEqual(Buffer.from(await (await request(blockPath + '/assets/' + blockPhoto.name)).arrayBuffer()), png);
       assert.equal((await request(blockPath + '/assets/' + overviewPhoto.name)).status, 404);
-      assert.ok((await get('/api/topics')).topics.some(item => item.id === topic.id));
+      assert.ok((await get('/api/topics')).topics.some(item => item.id === topicId));
       const htmlResponse = await request(articlePath + '/export.html');
       assert.equal(htmlResponse.status, 200);
       assert.match(htmlResponse.headers.get('content-disposition'), /^attachment/);
@@ -576,13 +621,13 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.ok(html.includes('知识原文'));
       assert.ok(html.includes('data:image/png;base64,' + png.toString('base64')));
       assert.doesNotMatch(html, /<img[^>]+src="\/api\//);
-      assert.deepEqual(await get(topicPath + '?format=json&article=' + article.id), detail);
+      assert.deepEqual(await get(topicPath + '?article=' + article.id), detail);
       const download = async options => unzipSync(new Uint8Array(await (
         await request('/api/content/export.zip', options)).arrayBuffer()));
-      const selection = ['article:' + topic.id + ':' + article.id, 'knowledge:' + noteId];
+      const selection = ['article:' + topicId + ':' + article.id, 'knowledge:' + noteId];
       const archive = await download({ method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ selection }) });
-      const directory = 'topics/' + topic.id + '/articles/' + article.id;
+      const directory = 'topics/' + topicId + '/articles/' + article.id;
       const manifest = JSON.parse(Buffer.from(archive['manifest.json']).toString());
       assert.equal(manifest.scope, 'selection');
       assert.deepEqual(manifest.topics[0].articles[0].blocks.map(block => block.id), [reference.id, blockId]);
@@ -592,7 +637,23 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.ok(archive['knowledge/' + noteId + '/note.md']);
       const whole = await download();
       assert.equal(JSON.parse(Buffer.from(whole['manifest.json']).toString()).scope, 'library');
-      assert.deepEqual(await get(topicPath + '?format=json&article=' + article.id), detail);
+      assert.deepEqual(await get(topicPath + '?article=' + article.id), detail);
+
+      const closed = once(server, 'exit');
+      server.kill();
+      await closed;
+      address = await start();
+      assert.equal((await put(knowledgePath, { revision: knowledge.revision, content: '旧格式覆盖' })).status, 400);
+      assert.equal((await put(workRoute, { revision: work.revision, content: '旧格式覆盖' })).status, 400);
+      const reopened = await get(topicPath + '?article=' + article.id);
+      assert.deepEqual(reopened, detail);
+      assert.deepEqual((await get(topicPath)).articles, [{ id: article.id, title: '文章' }]);
+      assert.deepEqual((await get(knowledgePath)).document, knowledge.document);
+      assert.deepEqual((await get(workRoute)).document, work.document);
+      assert.equal((await put(workRoute, { revision: work.revision, document: work.document })).status, 200);
+      assert.equal((await put(knowledgePath, { revision: knowledge.revision, document: knowledge.document })).status, 200);
+      assert.equal((await put(topicPath, { version: reopened.version, overviewDocument: reopened.overviewDocument })).status, 200);
+      assert.equal((await put(articlePath, { version: reopened.version + 1, blocks: blocks(blockPhoto) })).status, 200);
     });
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {

@@ -1,7 +1,7 @@
 import { topicIndex } from './topics.mjs';
 import { saveAnnotations } from './spacetime.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { NoteError, renderNoteMarkdown } from './note-files.mjs';
+import { NoteError } from './note-files.mjs';
 import { checkDocument, renderPersonalDocument } from './personal-document-schema.mjs';
 import { documentMarkdownExport } from './personal-document.mjs';
 import { knowledgeDocument } from './personal-store.mjs';
@@ -54,11 +54,6 @@ function countTags(state) {
 export function createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite, readTopics, topicImpact }) {
   const read = store.readKnowledge;
   const write = store.writeKnowledge;
-  function content(note) {
-    const document = store.readDocument(knowledgeDocument(note.id));
-    if (!document) throw new Error('知识条目缺少正文');
-    return document.content;
-  }
   function structuredContent(note) {
     const saved = store.readStructuredDocument(knowledgeDocument(note.id));
     if (!saved) throw new Error('知识条目缺少正文');
@@ -260,11 +255,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       const note = find(state.notes, id);
       const catalogue = targets(state, await readWorks());
       const links = related(state, catalogue, `knowledge:${id}`);
-      const body = suffix === 'document' ? richBody(note) : (() => {
-        const text = content(note);
-        return { content: text, html: renderNoteMarkdown(text, `${noteUrl}/assets`) };
-      })();
-      return send(response, 200, { ...note, ...body, metadataVersion: metadataVersion(note, links),
+      return send(response, 200, { ...note, ...richBody(note), metadataVersion: metadataVersion(note, links),
         related: await describeTargets(state, links) });
     }
     if (method === 'GET' && suffix === 'assets' && name) {
@@ -296,21 +287,15 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     }
     if (method === 'PUT' && (!suffix || suffix === 'document')) {
       const input = await readJson(request, noteLimit * 6 + 512 * 1024);
-      const structured = suffix === 'document';
-      const source = structured ? input?.document : input?.content;
-      if (structured) {
-        if (source?.type !== 'doc') fail(400, '正文格式无效');
-        if (Buffer.byteLength(JSON.stringify(source)) > noteLimit) fail(413, '知识正文不能超过 512 KB');
-        let node;
-        try { node = checkDocument(source); }
-        catch { fail(400, '正文格式无效'); }
-        let image = false;
-        node.descendants(child => { if (child.type.name === 'image' && child.attrs.attachmentId) image = true; });
-        if (!plainText(node).trim() && !image) fail(400, '请填写正文');
-      } else {
-        if (typeof source !== 'string' || !source.trim()) fail(400, '请填写 Markdown 正文');
-        if (Buffer.byteLength(source) > noteLimit) fail(413, '知识正文不能超过 512 KB');
-      }
+      const source = input?.document;
+      if (source?.type !== 'doc') fail(400, '正文格式无效');
+      if (Buffer.byteLength(JSON.stringify(source)) > noteLimit) fail(413, '知识正文不能超过 512 KB');
+      let node;
+      try { node = checkDocument(source); }
+      catch { fail(400, '正文格式无效'); }
+      let image = false;
+      node.descendants(child => { if (child.type.name === 'image' && child.attrs.attachmentId) image = true; });
+      if (!plainText(node).trim() && !image) fail(400, '请填写正文');
       return queueWrite(async () => {
         const state = await read();
         const previous = state.notes.find(item => item.id === id);
@@ -328,10 +313,8 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         if (previous) Object.assign(previous, note);
         else state.notes.push(note);
         write(state, { id, revision, source });
-        if (structured) return send(response, 200, { ...note, ...richBody(note), related: links,
+        return send(response, 200, { ...note, ...richBody(note), related: links,
           metadataVersion: metadataVersion(note, links) });
-        return send(response, 200, { ...note, content: input.content, related: links,
-          metadataVersion: metadataVersion(note, links), html: renderNoteMarkdown(input.content, `${noteUrl}/assets`) });
       });
     }
     if (method === 'PUT' && suffix === 'metadata' && !name) {
