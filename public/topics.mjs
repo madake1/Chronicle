@@ -357,7 +357,7 @@ export async function mountTopics(root, params, editKnowledge) {
 
     function focusUnit(index) {
       const focus = units[index] ? views.get(units[index].id)?.target :
-        paper.querySelector('.draft-gap summary');
+        paper.querySelector('.draft-add summary');
       restoreReading(focus);
     }
     function positionDraftMenu(menu) {
@@ -394,7 +394,9 @@ export async function mountTopics(root, params, editKnowledge) {
         changed();
         renderBlocks(Math.min(index, units.length - 1));
       });
-      const controls = [up, down, remove];
+      const before = insertionActions(() => units.indexOf(block), '上方');
+      const after = insertionActions(() => units.indexOf(block) + 1, '下方');
+      const controls = [...before, ...after, up, down, remove];
       let target, editor;
       if (block.type === 'markdown') {
         const host = element('div');
@@ -423,7 +425,7 @@ export async function mountTopics(root, params, editKnowledge) {
       unit.append(menu);
       const trigger = menu.querySelector('summary');
       target ??= trigger;
-      return { node: unit, editor, target, menu: trigger, up, down };
+      return { node: unit, editor, target, menu: trigger, before, up, down };
     }
     function insert(index, block) {
       if (busy) return;
@@ -431,30 +433,34 @@ export async function mountTopics(root, params, editKnowledge) {
       changed();
       renderBlocks(index);
     }
-    function gap(index) {
-      const menu = toolsMenu('＋', [
-        action('插入正文', () => insert(index, { type: 'markdown' })),
-        action('插入知识引用', () => picker('knowledge', item => insert(index, {
-          type: 'knowledge', knowledgeId: item.id, hint: item.title || '',
-        }), editKnowledge)),
-      ], 'draft-gap');
-      positionDraftMenu(menu);
-      menu.querySelector('summary').setAttribute('aria-label', '在位置 ' + (index + 1) + ' 插入内容');
-      return menu;
+    function insertionActions(position, direction = '') {
+      const prefix = direction ? '在' + direction + '插入' : '添加';
+      return [
+        action(prefix + '正文', () => insert(position(), { type: 'markdown' })),
+        action(prefix + '知识引用', () => {
+          const index = position();
+          picker('knowledge', item => insert(index, {
+            type: 'knowledge', knowledgeId: item.id, hint: item.title || '',
+          }), editKnowledge);
+        }),
+      ];
     }
+    const addContent = toolsMenu('＋ 添加内容', insertionActions(() => units.length), 'draft-add');
+    positionDraftMenu(addContent);
     function renderBlocks(focusIndex) {
       closeToolMenu();
       const next = [];
       units.forEach((block, index) => {
         if (!views.has(block.id)) views.set(block.id, makeUnit(block));
-        const { node, target, menu, up, down } = views.get(block.id);
+        const { node, target, menu, before, up, down } = views.get(block.id);
+        for (const control of before) control.hidden = index !== 0;
         up.disabled = index === 0;
         down.disabled = index === units.length - 1;
         menu.setAttribute('aria-label', '第 ' + (index + 1) + ' 块操作');
         if (block.type === 'markdown') target.setAttribute('aria-label', '正文块 ' + (index + 1));
-        next.push(gap(index), node);
+        next.push(node);
       });
-      next.push(gap(units.length));
+      next.push(addContent);
       paper.replaceChildren(...next);
       if (focusIndex !== undefined) focusUnit(Math.max(0, focusIndex));
     }

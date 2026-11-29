@@ -2,7 +2,6 @@ import { Editor } from '@tiptap/core';
 import { documentExtensions } from '../personal-document-schema.mjs';
 
 const actions = [
-  ['标题', 'toggleHeading', { level: 2 }],
   ['粗体', 'toggleBold'], ['斜体', 'toggleItalic'], ['下划线', 'toggleUnderline'], ['删除线', 'toggleStrike'],
   ['项目列表', 'toggleBulletList'], ['编号列表', 'toggleOrderedList'], ['引用', 'toggleBlockquote'],
   ['分割线', 'setHorizontalRule'], ['行内代码', 'toggleCode'], ['代码块', 'toggleCodeBlock'],
@@ -187,12 +186,15 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   const tableTools = group();
   tableTools.hidden = true;
   button('导入 Markdown', () => markdownFile.click(), insertMore);
-  button('段落', () => editor.chain().focus().setNode('paragraph').run(), style);
+  const levels = ['一级标题', '二级标题', '三级标题', '四级标题', '五级标题', '六级标题'];
+  const paragraph = button('正文', () => editor.chain().focus().setParagraph().run(), style);
+  const headings = levels.slice(0, 3).map((label, index) =>
+    button(label, () => editor.chain().focus().setHeading({ level: index + 1 }).run(), style));
+  const styleLabel = style.parentElement.querySelector('summary');
   const primary = { 粗体: 'B', 斜体: 'I', 下划线: 'U' };
   for (const [label, command, options] of actions) {
     let parent = insertMore;
-    if (label === '标题') parent = style;
-    else if (Object.hasOwn(primary, label)) parent = formatting;
+    if (Object.hasOwn(primary, label)) parent = formatting;
     else if (['项目列表', '编号列表'].includes(label)) parent = lists;
     else if (['加行', '删行', '加列', '删列'].includes(label)) parent = tableTools;
     else if (['撤销', '重做'].includes(label)) parent = history;
@@ -254,6 +256,10 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
     editor.chain().focus().updateAttributes('image', { width, height: null }).run();
   }, imageTools);
   function updateTools() {
+    const level = editor.getAttributes('heading').level;
+    styleLabel.textContent = levels[level - 1] ?? '正文';
+    paragraph.setAttribute('aria-pressed', String(editor.isActive('paragraph')));
+    headings.forEach((control, index) => control.setAttribute('aria-pressed', String(level === index + 1)));
     tableTools.hidden = !editor.isActive('table');
     imageTools.hidden = editor.state.selection.node?.type.name !== 'image';
   }

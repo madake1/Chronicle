@@ -109,3 +109,12 @@
   .rich-toolbar :is(button, summary) { padding-inline: .3rem; }
   .rich-group:nth-child(n+4) .rich-menu-panel { inset-inline-start: auto; inset-inline-end: 0; }
 }
+
+:is(.rich-body .tiptap, .note-preview) :is(h1,h2,h3,h4,h5,h6) {
+  font-weight: 650; line-height: 1.3; letter-spacing: normal;
+}
+:is(.rich-body .tiptap, .note-preview) h1 { font-size: 1.65em; }
+:is(.rich-body .tiptap, .note-preview) h2 { font-size: 1.38em; }
+:is(.rich-body .tiptap, .note-preview) h3 { font-size: 1.18em; }
+:is(.rich-body .tiptap, .note-preview) :is(h4,h5,h6) { font-size: 1.05em; }
+.rich-menu-panel [aria-pressed=true] { color: var(--accent); background: var(--soft); }
