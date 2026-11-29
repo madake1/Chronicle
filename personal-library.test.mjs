@@ -1,3 +1,5 @@
+import { markdownDocument } from './personal-document.mjs';
+import { checkDocument } from './personal-document-schema.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -117,7 +119,7 @@ test('backup captures WAL, restore retains the previous library, and rejects wro
       const store = personalStore(db);
       db.exec('PRAGMA wal_autocheckpoint = 0');
       store.writeWorks([work], false);
-      store.saveWorkNote(work.id, '恢复测试', null);
+      store.saveWorkNote(work.id, markdownDocument('恢复测试'), null);
       await savePersonalBackup({ data: directory, mode: 'formal', destination: backup });
       store.writeWorks([{ ...work, title: 'after' }], false);
       db.exec("INSERT INTO knowledge VALUES ('broken', '{}')");
@@ -134,10 +136,80 @@ test('backup captures WAL, restore retains the previous library, and rejects wro
         validatePersonalLibrary(opened);
         const store = personalStore(opened);
         assert.equal(store.readWorks()[0].title, title);
-        assert.equal(store.readDocument('work-note:' + work.id).content, '恢复测试');
+        assert.equal(checkDocument(store.readStructuredDocument('work-note:' + work.id).document).textContent, '恢复测试');
       } finally {
         opened.close();
       }
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('native JSON survives SQLite backup without a Markdown roundtrip', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'Chronicle native document '));
+  const source = join(directory, 'chronicle.sqlite');
+  const destination = join(directory, 'backup.sqlite');
+  try {
+    const db = await openLibrary(source, { mode: 'development', initialize: true });
+    const owner = 'work-note:work';
+    const store = personalStore(db);
+    let revision, document;
+    try {
+      store.writeWorks([{ id: 'work' }, { id: 'other' }], false);
+      const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB1sAAAAASUVORK5CYII=', 'base64');
+      const name = store.upload(owner, bytes, 'image/png').slice('assets/'.length);
+      const { image_id: attachmentId } = db.prepare('SELECT image_id FROM draft_images WHERE name = ?').get(name);
+      document = { type: 'doc', content: [{ type: 'paragraph', content: [
+        { type: 'text', text: '原生正文', marks: [{ type: 'underline' },
+          { type: 'textColor', attrs: { color: '#123456' } }, { type: 'highlight', attrs: { color: '#ffe699' } }] },
+        { type: 'image', attrs: { attachmentId, name, width: 320 } },
+      ] }] };
+      assert.throws(() => store.saveWorkNote('other', document, null), /附件引用与授权不一致/);
+      revision = store.saveWorkNote('work', document, null);
+      assert.throws(() => store.saveWorkNote('work', document, null), { status: 409 });
+      assert.ok(checkDocument(store.readStructuredDocument(owner).document).eq(checkDocument(document)));
+      await backupLibrary(db, destination, 'development', validatePersonalLibrary);
+    } finally {
+      db.close();
+    }
+    const snapshot = await openLibrary(destination, { mode: 'development' });
+    try {
+      const saved = personalStore(snapshot).readStructuredDocument(owner);
+      assert.equal(saved.revision, revision);
+      assert.ok(checkDocument(saved.document).eq(checkDocument(document)));
+    } finally {
+      snapshot.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('V9.0 SQLite snapshots restore and upgrade without changing text or revisions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'Chronicle v1 upgrade '));
+  const source = join(directory, 'chronicle.sqlite');
+  const destination = join(directory, 'v1-backup.sqlite');
+  try {
+    const db = await openLibrary(source, { mode: 'development', initialize: true });
+    const store = personalStore(db);
+    store.writeWorks([{ id: 'work' }], false);
+    const revision = store.saveWorkNote('work', markdownDocument('**旧库正文**'), null);
+    db.exec('UPDATE documents SET format_version = 1; PRAGMA user_version = 1;');
+    db.close();
+    await savePersonalBackup({ data: directory, mode: 'development', destination });
+    const restored = await mkdtemp(join(directory, 'restored-'));
+    await restorePersonalBackup({ data: restored, mode: 'development', source: destination });
+    const upgraded = await openLibrary(join(restored, 'chronicle.sqlite'), { mode: 'development' });
+    try {
+      assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(upgraded.prepare('SELECT format_version FROM documents').get().format_version, 2);
+      const saved = personalStore(upgraded).readStructuredDocument('work-note:work');
+      assert.equal(saved.revision, revision);
+      assert.ok(checkDocument(saved.document).eq(checkDocument(markdownDocument('**旧库正文**'))));
+      validatePersonalLibrary(upgraded);
+    } finally {
+      upgraded.close();
     }
   } finally {
     await rm(directory, { recursive: true, force: true });

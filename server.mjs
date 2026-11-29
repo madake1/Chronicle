@@ -1,6 +1,8 @@
 import { createTopicService } from './topics.mjs';
 import { projectSpacetime, validAnnotations, workAnnotations, worksVersion } from './spacetime.mjs';
 import { createServer } from 'node:http';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 import { createKnowledgeService } from './knowledge.mjs';
 import { readFile, mkdir, rm } from 'node:fs/promises';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -8,8 +10,10 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { atomicWrite } from './atomic-write.mjs';
 import { NoteError } from './note-files.mjs';
-import { exportNote, exportNotes, imageLimit, loadNote, noteLimit } from './note-storage.mjs';
+import { exportNote, exportNotes, imageLimit, noteLimit, sendMarkdownZip, sendStandaloneExport } from './note-storage.mjs';
 import { openLibrary } from './personal-library.mjs';
+import { markdownDocument } from './personal-document.mjs';
+import { renderPersonalDocument } from './personal-document-schema.mjs';
 import { personalStore, workDocument } from './personal-store.mjs';
 import { join } from 'node:path';
 import { atlasYears } from './atlas-sources.mjs';
@@ -149,16 +153,28 @@ let stopping = false;
 let address;
 const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite,
   readTopics: () => topics.read(), topicImpact: (id, notes, index) => topics.impact(id, notes, index) });
-const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, send, queueWrite });
+const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
 async function handleNote(request, response, id, suffix, name) {
   const findWork = works => {
     const work = works.find(item => item.id === id);
     if (!work) throw new NoteError(404, '找不到作品');
     return work;
   };
+  const readRichNote = () => {
+    const saved = store.readStructuredDocument(workDocument(id));
+    if (!saved) return { document: { type: 'doc', content: [{ type: 'paragraph' }] }, revision: null, html: '' };
+    return { ...saved, html: renderPersonalDocument(saved.document, name => '/api/works/' + id + '/note/assets/' + name) };
+  };
+  if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
     const work = findWork(await readWorks());
-    if (!suffix) return send(response, 200, await loadNote(store, work));
+    if (!suffix || suffix === 'document') return send(response, 200, readRichNote());
+    if (['export.html', 'export.pdf'].includes(suffix)) {
+      const owner = workDocument(id);
+      const saved = store.readStructuredDocument(owner);
+      if (!saved) throw new NoteError(404, '请先保存笔记');
+      return await sendStandaloneExport(response, store, work.title, [{ owner, document: saved.document }], suffix.slice(7));
+    }
     if (suffix === 'assets' && name) {
       const { bytes, type } = await store.loadImage(workDocument(id), name);
       response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, no-store' });
@@ -175,28 +191,32 @@ async function handleNote(request, response, id, suffix, name) {
       return response.end(bytes);
     }
   }
-  if (request.method === 'PUT' && !suffix) {
+  if (request.method === 'PUT' && (!suffix || suffix === 'document')) {
     const note = await readJson(request, noteLimit * 6 + 4096);
-    if (typeof note?.content !== 'string' || (note.revision !== null &&
+    const content = note?.document;
+    if (content?.type !== 'doc' || (note.revision !== null &&
         (typeof note.revision !== 'string' || !/^[a-f0-9]{64}$/.test(note.revision)))) {
       throw new NoteError(400, '笔记内容或版本无效');
     }
-    if (Buffer.byteLength(note.content) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
+    if (Buffer.byteLength(JSON.stringify(content)) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
     const saved = await queueWrite(async () => {
-      const works = await readWorks();
-      const work = findWork(works);
-      store.saveWorkNote(id, note.content, note.revision);
-      return { ...loadNote(store, work), hasNote: true };
+      findWork(await readWorks());
+      store.saveWorkNote(id, content, note.revision);
+      return { ...readRichNote(), hasNote: true };
     });
     return send(response, 200, saved);
   }
   if (request.method === 'POST' && suffix === 'assets' && !name) {
     const bytes = await readBody(request, imageLimit);
-    const path = await queueWrite(async () => {
+    const image = await queueWrite(async () => {
       findWork(await readWorks());
-      return store.upload(workDocument(id), bytes, request.headers['content-type']);
+      return store.uploadDocumentImage(workDocument(id), bytes, request.headers['content-type']);
     });
-    return send(response, 201, { path });
+    return send(response, 201, image);
+  }
+  if (request.method === 'DELETE' && suffix === 'assets' && name) {
+    await queueWrite(() => store.discardDraftImage(workDocument(id), name));
+    return send(response, 200, { discarded: true });
   }
   if (request.method === 'DELETE' && !suffix) {
     await queueWrite(async () => {
@@ -208,6 +228,7 @@ async function handleNote(request, response, id, suffix, name) {
   throw new NoteError(404, '找不到笔记接口');
 }
 
+let editorBundle;
 const server = createServer(async (request, response) => {
   try {
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -245,8 +266,40 @@ const server = createServer(async (request, response) => {
       const { readCatalogueYear } = await import('./atlas-event-catalog.mjs');
       return send(response, 200, await readCatalogueYear(year, new URL('events-catalog/', atlasDirectory)));
     }
-    const noteRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})\/note(?:\/(assets|export\.md|export\.zip)(?:\/([a-zA-Z0-9.-]+))?)?$/.exec(request.url);
+    const noteRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})\/note(?:\/(assets|document|export\.md|export\.zip|export\.html|export\.pdf)(?:\/([a-zA-Z0-9.-]+))?)?$/.exec(request.url);
     if (noteRoute) return await handleNote(request, response, ...noteRoute.slice(1));
+    if (request.method === 'POST' && request.url === '/api/content/import.md') {
+      const markdown = (await readBody(request, noteLimit)).toString('utf8').replace(/^\uFEFF/, '');
+      let document;
+      try {
+        document = markdownDocument(markdown);
+      } catch (error) {
+        throw new NoteError(400, '无法导入 Markdown：' + error.message);
+      }
+      return send(response, 200, { document });
+    }
+    if (request.method === 'GET' && request.url === '/api/content/export-options') {
+      return send(response, 200, [
+        ...store.readWorks().filter(work => work.hasNote)
+          .map(work => ({ key: workDocument(work.id), title: work.title, kind: '作品笔记' })),
+        ...store.readKnowledge().notes
+          .map(note => ({ key: 'knowledge:' + note.id, title: note.title, kind: '知识' })),
+        ...store.readTopics().flatMap(topic => topic.articles
+          .map(article => ({ key: 'article:' + topic.id + ':' + article.id,
+            title: topic.title + ' / ' + article.title, kind: '专题文章' }))),
+      ]);
+    }
+    if (request.url === '/api/content/export.zip') {
+      if (request.method === 'GET') return sendMarkdownZip(response, store, null);
+      if (request.method === 'POST') {
+        const { selection } = (await readJson(request, 128 * 1024)) ?? {};
+        if (!Array.isArray(selection) || !selection.length || selection.length > 500 ||
+            new Set(selection).size !== selection.length || selection.some(key => typeof key !== 'string')) {
+          throw new NoteError(400, '请选择 1 至 500 个不同的导出条目');
+        }
+        return sendMarkdownZip(response, store, selection);
+      }
+    }
     if (request.url === '/api/notes/export.zip' && request.method === 'POST') {
       const { ids } = (await readJson(request, 2_000_000)) ?? {};
       if (!Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string') ||
@@ -333,6 +386,18 @@ const server = createServer(async (request, response) => {
         response.writeHead(302, { Location: work ? '/spacetime?work=' + encodeURIComponent(work) : '/spacetime' });
         return response.end();
       }
+    }
+    if (request.method === 'GET' && request.url === '/rich-editor.js') {
+      editorBundle ??= build({
+        entryPoints: [fileURLToPath(new URL('./public/rich-editor.mjs', import.meta.url))],
+        bundle: true, format: 'esm', minify: true, write: false,
+      }).then(result => result.outputFiles[0].contents).catch(error => {
+        editorBundle = undefined;
+        throw error;
+      });
+      const bundle = await editorBundle;
+      response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      return response.end(bundle);
     }
     const shard = /^\/atlas\/data\/(geometry-\d{1,4}\.json)$/.exec(request.url);
     const asset = request.method === 'GET' && (assets.get(request.url.split('?')[0]) ??

@@ -4,7 +4,7 @@ import { open, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 
 const applicationId = 0x4348524e;
-export const librarySchemaVersion = 1;
+export const librarySchemaVersion = 2;
 
 const migrations = [`
   CREATE TABLE library (
@@ -100,6 +100,9 @@ const migrations = [`
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX draft_images_image ON draft_images(image_id);
   CREATE INDEX draft_images_expiry ON draft_images(expires_at);
+`,
+`
+  UPDATE documents SET format_version = 2 WHERE format_version = 1;
 `];
 
 export function transaction(db, action) {
@@ -163,7 +166,7 @@ export function openLibrarySnapshot(file, mode) {
   try {
     const id = db.prepare('PRAGMA application_id').get().application_id;
     const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (id !== applicationId || version !== librarySchemaVersion ||
+    if (id !== applicationId || version < 1 || version > librarySchemaVersion ||
         db.prepare('SELECT mode FROM library WHERE singleton = 1').get()?.mode !== mode) {
       throw new Error('Chronicle 备份格式或资料库模式不匹配');
     }

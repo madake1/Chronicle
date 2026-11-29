@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { access, mkdtemp, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { checkLibrary, backupLibrary, openLibrary, openLibrarySnapshot } from './personal-library.mjs';
-import { documentFormatVersion, documentMarkdown } from './personal-document.mjs';
+import { documentFormatVersion } from './personal-document.mjs';
+import { validatePersonalDocument } from './personal-document-schema.mjs';
 import { validateImage } from './note-files.mjs';
 import { locateData, lockData } from './runtime-config.mjs';
 
@@ -41,15 +42,12 @@ export function validatePersonalLibrary(db) {
       seen.add(id);
     }
   }
+  const libraryVersion = db.prepare('PRAGMA user_version').get().user_version;
   const links = db.prepare('SELECT name, image_id FROM document_images WHERE document_id = ?');
   for (const row of db.prepare('SELECT id, format_version, body, revision FROM documents').iterate()) {
-    if (row.format_version !== documentFormatVersion || !/^[a-f0-9]{64}$/.test(row.revision)) throw new Error('正文版本不兼容');
+    if (row.format_version < 1 || row.format_version > Math.min(libraryVersion, documentFormatVersion) || !/^[a-f0-9]{64}$/.test(row.revision)) throw new Error('正文版本不兼容');
     const aliases = new Map(links.all(row.id).map(link => [link.name, link.image_id]));
-    const used = new Set();
-    documentMarkdown(JSON.parse(row.body), name => {
-      used.add(name);
-      return aliases.get(name);
-    });
+    const { attachments: used } = validatePersonalDocument(JSON.parse(row.body), name => aliases.get(name));
     if (used.size !== aliases.size) throw new Error('正文附件引用与授权不一致');
   }
   for (const { id, mime, bytes } of db.prepare('SELECT id, mime, bytes FROM images').iterate()) {

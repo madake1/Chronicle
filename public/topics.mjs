@@ -1,3 +1,4 @@
+import { noteRequest } from './note-dialog.mjs';
 import { action, closeToolMenu, element, link, readerBar, readJson, restoreReading, toolsMenu } from './knowledge-reader.mjs';
 
 const api = '/api/topics';
@@ -110,7 +111,7 @@ export async function mountTopics(root, params, editKnowledge) {
   const blockId = params.get('block');
   const endpoint = api + (topicId ? '/' + encodeURIComponent(topicId) : '');
   const articleEndpoint = endpoint + '/articles/' + encodeURIComponent(articleId ?? '');
-  let topic, dirty = false, busy = false, editorObserver;
+  let topic, dirty = false, busy = false;
   const status = element('p', '', 'topic-status');
   status.setAttribute('role', 'alert');
   const report = error => { status.textContent = error.message; };
@@ -141,10 +142,41 @@ export async function mountTopics(root, params, editKnowledge) {
 
   const navigate = (topic, article, block) => { dirty = false; location.href = topicHref(topic, article, block); };
 
-  function topicForm(existing) {
+  function mountEditor(create, host, document, url, onUpdate, onError, draft = false) {
+    const editor = create(host, {
+      assetsUrl: () => url,
+      discard: name => noteRequest(url + '/' + name, { method: 'DELETE', keepalive: true }),
+      async upload(file) {
+        if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
+        const response = await noteRequest(url + (draft ? '?draft=1' : ''), {
+          method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+        });
+        return response.json();
+      },
+      onUpdate, onError,
+    });
+    editor.setDocument(document);
+    if (url) {
+      const input = element('input');
+      input.type = 'file';
+      input.accept = 'image/png,image/jpeg,image/gif,image/webp';
+      input.hidden = true;
+      input.onchange = () => {
+        const files = [...input.files];
+        input.value = '';
+        void editor.insertFiles(files).catch(onError);
+      };
+      host.prepend(action('插入图片', () => input.click()), input);
+    }
+    return editor;
+  }
+
+  async function topicForm(existing) {
+    const { createRichEditor } = await import('/rich-editor.js');
     let changed = false;
+    let saving = false;
     const pane = dialog(existing ? '编辑专题' : '新建专题',
-      () => !changed || confirm('放弃未保存的专题修改？'));
+      () => !saving && (!changed || confirm('放弃未保存的专题修改？')));
     const warn = event => {
       if (!changed) return;
       event.preventDefault();
@@ -156,9 +188,7 @@ export async function mountTopics(root, params, editKnowledge) {
     title.maxLength = 180;
     title.required = true;
     title.value = existing?.title ?? '';
-    const overview = element('textarea');
-    overview.rows = 5;
-    overview.value = existing?.overview ?? '';
+    const overview = element('div');
     const cover = element('select');
     cover.append(new Option('蕨绿','fern'), new Option('石灰','stone'), new Option('赭褐','umber'));
     cover.value = existing?.cover ?? 'fern';
@@ -172,21 +202,37 @@ export async function mountTopics(root, params, editKnowledge) {
     const notice = element('p', '', 'topic-status');
     notice.setAttribute('role', 'alert');
     const save = element('button', '保存专题', 'primary');
-    form.append(labeled('专题名称', title), labeled('简介（Markdown，可选）', overview), labeled('封面色', cover),
+    const draftId = existing?.id ?? crypto.randomUUID();
+    const introduction = mountEditor(createRichEditor, overview, existing?.overviewDocument,
+      api + '/' + draftId + '/assets', () => { changed = true; }, error => { notice.textContent = error.message; }, !existing);
+    pane.addEventListener('close', () => introduction.destroy(), { once: true });
+    form.append(labeled('专题名称', title), element('p', '简介（可选）'), overview, labeled('封面色', cover),
       action('关联作品', () => picker('work', item => { works.set(item.id, item); changed = true; renderWorks(); })), workList, notice, save);
     renderWorks();
     form.oninput = () => { changed = true; };
     form.onsubmit = async event => {
       event.preventDefault();
-      save.disabled = true;
+      if (saving) return;
+      if (introduction.pending()) {
+        notice.textContent = '请等待图片上传或 Markdown 导入完成';
+        return;
+      }
+      saving = true;
+      form.inert = true;
+      introduction.setEditable(false);
+      notice.textContent = '';
       try {
-        const result = await readJson(endpoint, existing ? 'PUT' : 'POST', { title: title.value, overview: overview.value,
+        const result = await readJson(endpoint, existing ? 'PUT' : 'POST', { id: draftId, title: title.value, overviewDocument: introduction.getDocument(),
           cover: cover.value, workIds: [...works.keys()], version: existing?.version });
         changed = false;
         pane.close();
         navigate(result.id, articleId);
       } catch (error) { notice.textContent = error.message; }
-      finally { save.disabled = false; }
+      finally {
+        saving = false;
+        form.inert = false;
+        if (pane.open) introduction.setEditable(true);
+      }
     };
     pane.append(form);
     pane.showModal();
@@ -198,7 +244,7 @@ export async function mountTopics(root, params, editKnowledge) {
     search.type = 'search';
     search.placeholder = '搜索专题名称或简介';
     search.setAttribute('aria-label', search.placeholder);
-    header.append(element('h1', '知识专题'), search, action('＋ 新建专题', () => topicForm()));
+    header.append(element('h1', '知识专题'), search, action('＋ 新建专题', () => topicForm().catch(report)));
     const grid = element('div', null, 'topic-shelf');
     body.replaceChildren(header, grid);
     const { topics } = await readJson(api);
@@ -253,7 +299,7 @@ export async function mountTopics(root, params, editKnowledge) {
       content.replaceChildren(initial, element('p', '正在读取原始知识…', 'meta'));
       if (focus) close.focus({ preventScroll: true });
       try {
-        const note = await readJson('/api/knowledge/' + encodeURIComponent(block.knowledgeId));
+        const note = await readJson('/api/knowledge/' + encodeURIComponent(block.knowledgeId) + '/document');
         if (revision !== request) return;
         open.textContent = noteTitle(note);
         open.setAttribute('aria-label', '展开 · ' + noteTitle(note));
@@ -290,9 +336,11 @@ export async function mountTopics(root, params, editKnowledge) {
     return wrapper;
   }
 
-  function enterEditor(container, article) {
+  async function enterEditor(container, article) {
+    const { createRichEditor } = await import('/rich-editor.js');
+    if (!container.isConnected || container.classList.contains('topic-editing')) return;
     const units = article.blocks.map(block => block.type === 'markdown'
-      ? { id: block.id, type: block.type, markdown: block.markdown }
+      ? { id: block.id, type: block.type, document: block.document }
       : { id: block.id, type: block.type, knowledgeId: block.knowledgeId, hint: block.title ?? block.hint, deleted: block.deleted });
     const title = element('input');
     title.value = article.title;
@@ -304,6 +352,7 @@ export async function mountTopics(root, params, editKnowledge) {
     state.setAttribute('role', 'status');
     const savedScroll = window.scrollY;
     const views = new Map();
+    let saved = false;
     function changed() { dirty = true; state.textContent = '有未保存的修改'; }
     title.oninput = changed;
 
@@ -341,20 +390,19 @@ export async function mountTopics(root, params, editKnowledge) {
       const remove = action('移除', () => {
         const index = units.indexOf(block);
         units.splice(index, 1);
+        views.get(block.id)?.editor?.destroy();
         views.delete(block.id);
         changed();
         renderBlocks(Math.min(index, units.length - 1));
       });
       const controls = [up, down, remove];
-      let target;
+      let target, editor;
       if (block.type === 'markdown') {
-        const input = element('textarea');
-        input.rows = 1;
-        input.value = block.markdown;
-        input.placeholder = '写下正文（Markdown）';
-        input.oninput = () => { block.markdown = input.value; changed(); resizeDraft(input); };
-        unit.append(input);
-        target = input;
+        const host = element('div');
+        editor = mountEditor(createRichEditor, host, block.document, articleEndpoint + '/blocks/' + block.id + '/assets',
+          changed, report);
+        unit.append(host);
+        target = host.querySelector('.tiptap');
       } else {
         unit.classList.add('editor-reference');
         const label = element('span');
@@ -364,6 +412,7 @@ export async function mountTopics(root, params, editKnowledge) {
         labelReference();
         unit.append(label);
         controls.unshift(action('替换引用', () => picker('knowledge', item => {
+          if (busy) return;
           Object.assign(block, { knowledgeId: item.id, hint: item.title || '', deleted: false });
           labelReference();
           changed();
@@ -375,20 +424,17 @@ export async function mountTopics(root, params, editKnowledge) {
       unit.append(menu);
       const trigger = menu.querySelector('summary');
       target ??= trigger;
-      return { node: unit, target, menu: trigger, up, down };
-    }
-    function resizeDraft(input) {
-      input.style.height = 'auto';
-      input.style.height = input.scrollHeight + 'px';
+      return { node: unit, editor, target, menu: trigger, up, down };
     }
     function insert(index, block) {
+      if (busy) return;
       units.splice(index, 0, { id: crypto.randomUUID(), ...block });
       changed();
       renderBlocks(index);
     }
     function gap(index) {
       const menu = toolsMenu('＋', [
-        action('插入 Markdown 正文', () => insert(index, { type: 'markdown', markdown: '' })),
+        action('插入正文', () => insert(index, { type: 'markdown' })),
         action('插入知识引用', () => picker('knowledge', item => insert(index, {
           type: 'knowledge', knowledgeId: item.id, hint: item.title || '',
         }), editKnowledge)),
@@ -406,47 +452,60 @@ export async function mountTopics(root, params, editKnowledge) {
         up.disabled = index === 0;
         down.disabled = index === units.length - 1;
         menu.setAttribute('aria-label', '第 ' + (index + 1) + ' 块操作');
-        if (block.type === 'markdown') target.setAttribute('aria-label', 'Markdown 正文 ' + (index + 1));
+        if (block.type === 'markdown') target.setAttribute('aria-label', '正文块 ' + (index + 1));
         next.push(gap(index), node);
       });
       next.push(gap(units.length));
       paper.replaceChildren(...next);
-      for (const input of paper.querySelectorAll('textarea')) resizeDraft(input);
       if (focusIndex !== undefined) focusUnit(Math.max(0, focusIndex));
     }
 
     const tools = element('div', null, 'topic-tools article-edit-tools');
-    const save = action('保存文章', () => mutate(articleEndpoint, 'PUT', { version: topic.version, title: title.value,
-      blocks: units.map(({ deleted, ...block }) => block) }, () => navigate(topicId, articleId, blockId)));
+    const save = action('保存文章', async () => {
+      if (busy) return;
+      if ([...views.values()].some(view => view.editor?.pending())) {
+        report(new Error('请等待图片上传或 Markdown 导入完成'));
+        return;
+      }
+      const blocks = units.map(({ deleted, ...block }) => {
+        const editor = views.get(block.id).editor;
+        return editor ? { ...block, document: editor.getDocument() } : block;
+      });
+      closeToolMenu();
+      save.disabled = cancel.disabled = title.disabled = paper.inert = true;
+      for (const view of views.values()) view.editor?.setEditable(false);
+      await mutate(articleEndpoint, 'PUT', { version: topic.version, title: title.value, blocks },
+        () => {
+          saved = true;
+          for (const view of views.values()) view.editor?.destroy();
+          navigate(topicId, articleId, blockId);
+        });
+      if (!saved) {
+        save.disabled = cancel.disabled = title.disabled = paper.inert = false;
+        for (const view of views.values()) view.editor?.setEditable(true);
+      }
+    });
     save.className = 'primary';
-    tools.append(state, save, action('取消编辑', () => {
+    const cancel = action('取消编辑', () => {
+      if (busy) return;
       if (dirty && !confirm('放弃未保存的修改？')) return;
       dirty = false;
+      for (const view of views.values()) view.editor?.destroy();
       renderDetail();
       window.scrollTo(0, savedScroll);
-    }));
+    });
+    tools.append(state, save, cancel);
     container.classList.add('topic-editing');
     status.textContent = '';
     closeToolMenu();
     tools.append(status);
     container.replaceChildren(tools, title, paper);
     renderBlocks();
-    let paperWidth = 0;
-    const resize = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width === paperWidth) return;
-      paperWidth = entry.contentRect.width;
-      for (const input of paper.querySelectorAll('textarea')) resizeDraft(input);
-    });
-    resize.observe(paper, { box: 'border-box' });
-    // The observer only needs the available width, and is disconnected on cancel.
-    editorObserver?.disconnect();
-    editorObserver = resize;
     title.focus({ preventScroll: true });
     tools.scrollIntoView({ block: 'nearest' });
   }
 
   function renderDetail() {
-    editorObserver?.disconnect();
     closeToolMenu();
     root.prepend(status);
     const layout = element('div', null, 'topic-layout');
@@ -518,14 +577,15 @@ export async function mountTopics(root, params, editKnowledge) {
         }
       });
       deletion.className = 'topic-danger';
-      toolbar.append(action('编辑文章', () => enterEditor(reading, article)), toolsMenu('更多', [earlier, later, deletion]));
+      toolbar.append(action('编辑文章', () => enterEditor(reading, article).catch(report)),
+        toolsMenu('更多', [link('导出 HTML', articleEndpoint + '/export.html'), link('导出 PDF', articleEndpoint + '/export.pdf'), link('导出 Markdown ZIP', articleEndpoint + '/export.zip'), earlier, later, deletion]));
       header.append(toolbar, element('h1', article.title));
       reading.append(header);
       const text = element('div', null, 'article-text');
       for (const block of article.blocks) {
         if (block.type === 'knowledge') {
           const row = reference(block);
-          if (block.deleted) row.append(action('移除或替换引用', () => enterEditor(reading, article)));
+          if (block.deleted) row.append(action('移除或替换引用', () => enterEditor(reading, article).catch(report)));
           text.append(row);
         } else {
           const markdown = element('article', null, 'note-preview article-markdown');
@@ -543,7 +603,7 @@ export async function mountTopics(root, params, editKnowledge) {
         }
       });
       deletion.className = 'topic-danger';
-      toolbar.append(action('编辑专题', () => topicForm(topic)), toolsMenu('更多', [deletion]));
+      toolbar.append(action('编辑专题', () => topicForm(topic).catch(report)), toolsMenu('更多', [deletion]));
       const cover = element('div', null, 'frontispiece');
       cover.dataset.cover = topic.cover;
       cover.append(element('h1', topic.title),
@@ -552,7 +612,7 @@ export async function mountTopics(root, params, editKnowledge) {
       reading.append(header);
       const overview = element('article', null, 'note-preview article-markdown');
       overview.innerHTML = topic.overviewHtml;
-      if (topic.overview.trim()) reading.append(overview);
+      if (overview.textContent.trim() || overview.querySelector('img, hr, table')) reading.append(overview);
       if (topic.works.length) {
         const works = element('div', null, 'topic-tools overview-works meta');
         works.append(element('span', '关联作品'), ...topic.works.map(item => item.deleted ?

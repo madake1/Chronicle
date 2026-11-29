@@ -8,7 +8,7 @@ export async function noteRequest(url, options) {
 }
 
 export async function saveNoteDownload(filename, extension, request) {
-  const mime = extension === 'zip' ? 'application/zip' : 'text/markdown';
+  const mime = extension === 'zip' ? 'application/zip' : extension === 'html' ? 'text/html' : extension === 'pdf' ? 'application/pdf' : 'text/markdown';
   let file;
   if (typeof window.showSaveFilePicker === 'function') {
     try {
@@ -42,7 +42,8 @@ export async function saveNoteDownload(filename, extension, request) {
 
 export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'note' } = {}) {
   const title = dialog.querySelector('h2');
-  const editor = dialog.querySelector('textarea');
+  const editorHost = dialog.querySelector('.note-editor');
+  let editor;
   const preview = dialog.querySelector('.note-preview');
   const status = dialog.querySelector('.note-status');
   const image = dialog.querySelector('input[type=file]');
@@ -56,24 +57,24 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   let current;
 
   function dirty() {
-    return dialog.open && current?.editing && (editor.value !== current.content || current.metadata?.dirty());
+    return dialog.open && current?.editing && (JSON.stringify(editor?.getDocument()) !== current.baseline || current.metadata?.dirty());
   }
 
   function refresh() {
     const { editing, busy, loaded, revision } = current;
-    editor.parentElement.hidden = !loaded || !editing;
+    editorHost.hidden = !loaded || !editing;
     if (fields) {
       fields.hidden = !loaded || !editing;
-      fields.disabled = busy;
+      fields.disabled = fields.inert = busy;
     }
     preview.hidden = !loaded || editing;
     controls.edit.hidden = !loaded || editing;
     controls.save.hidden = !loaded || !editing;
     controls.image.hidden = !loaded || !editing;
     controls.markdown.hidden = !loaded || revision === null;
-    controls.zip.hidden = controls.markdown.hidden;
+    controls.zip.hidden = controls.pdf.hidden = controls.html.hidden = controls.markdown.hidden;
     for (const button of Object.values(controls)) button.disabled = busy;
-    editor.readOnly = busy;
+    editor?.setEditable(loaded && editing && !busy);
   }
 
   async function run(action, message = '') {
@@ -98,7 +99,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   }
 
   function showPreview(html) {
-    preview.innerHTML = html; // The server renders Markdown with raw HTML disabled.
+    preview.innerHTML = html; // The server renders validated document nodes.
     if (!preview.hasChildNodes()) preview.textContent = `${entity}正文为空。`;
   }
 
@@ -108,12 +109,33 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     dialog.close();
   }
 
+  async function loadEditor(document) {
+    const { createRichEditor } = await import('/rich-editor.js');
+    editor?.destroy();
+    const assetsUrl = current.url + '/assets';
+    editor = createRichEditor(editorHost, {
+      discard: name => noteRequest(assetsUrl + '/' + name, { method: 'DELETE', keepalive: true }),
+      assetsUrl: () => assetsUrl,
+      async upload(file) {
+        if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
+        const response = await noteRequest(assetsUrl, {
+          method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file,
+        });
+        return response.json();
+      },
+      onError(error) { status.textContent = error.message; },
+    });
+    editor.setDocument(document);
+    current.baseline = JSON.stringify(editor.getDocument());
+  }
+
   function open({ title: noteTitle, heading, url, onSaved, draft = false, relatedUrl, metadata, edit = false }) {
     if (dialog.open) return;
     current = { onSaved, url, noteTitle, metadata,
-      content: '', revision: null, editing: false, busy: false, loaded: false };
+      baseline: '', revision: null, editing: false, busy: false, loaded: false };
     title.textContent = heading ?? (noteTitle ? `${noteTitle} · ${entity}` : `无标题${entity}`);
-    editor.value = '';
+    editor?.destroy();
+    editor = undefined;
     preview.replaceChildren();
     image.value = '';
     if (related) {
@@ -123,18 +145,12 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     refresh();
     dialog.showModal();
     window.addEventListener('beforeunload', warnBeforeUnload);
-    if (draft) {
-      metadata?.load(null);
-      current.loaded = true;
-      showEditor();
-      status.textContent = '';
-      return;
-    }
     void run(async () => {
-      const note = await (await noteRequest(current.url)).json();
-      current.content = editor.value = note.content;
+      const note = draft ? { revision: null, html: '' } :
+        await (await noteRequest(current.url + '/document')).json();
+      await loadEditor(note.document);
       current.revision = note.revision;
-      metadata?.load(note);
+      metadata?.load(draft ? null : note);
       current.loaded = true;
       showPreview(note.html);
       if (note.revision === null || edit) showEditor();
@@ -156,16 +172,23 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   }
 
   dialog.addEventListener('close', () => {
-    if (!dialog.open) window.removeEventListener('beforeunload', warnBeforeUnload);
+    if (!dialog.open) {
+      window.removeEventListener('beforeunload', warnBeforeUnload);
+      editor?.destroy();
+      editor = undefined;
+    }
   });
   controls.save.onclick = () => run(async () => {
+    if (editor.pending()) throw new Error('请等待图片上传或 Markdown 导入完成');
+    if (current.metadata?.pending()) throw new Error('请等待标签创建完成');
     const metadata = current.metadata?.value();
-    const note = await (await noteRequest(current.url, {
+    const note = await (await noteRequest(current.url + '/document', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: editor.value, revision: current.revision, metadata }),
+      body: JSON.stringify({ document: editor.getDocument(), revision: current.revision, metadata }),
     })).json();
-    current.content = note.content;
+    editor.setDocument(note.document);
+    current.baseline = JSON.stringify(editor.getDocument());
     current.revision = note.revision;
     if (typeof note.title === 'string') {
       current.noteTitle = note.title;
@@ -184,19 +207,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     const file = image.files[0];
     image.value = '';
     if (!file) return;
-    const { selectionStart, selectionEnd } = editor;
-    void run(async () => {
-      if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
-      const { path } = await (await noteRequest(`${current.url}/assets`, {
-        method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-      })).json();
-      const alt = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\\\r\n]/g, ' ').trim() || '插图';
-      editor.setRangeText(`\n![${alt}](${path})\n`, selectionStart, selectionEnd, 'end');
-      editor.focus();
-      status.textContent = `图片已插入，保存${entity}后即可阅读和导出`;
-    }, '正在上传图片…');
+    void editor.insertFiles([file]).catch(error => { status.textContent = error.message; });
   };
 
   function download(extension) {
@@ -214,5 +225,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
 
   controls.markdown.onclick = () => download('md');
   controls.zip.onclick = () => download('zip');
+  controls.html.onclick = () => download('html');
+  controls.pdf.onclick = () => download('pdf');
   return { open };
 }

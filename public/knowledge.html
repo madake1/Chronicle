@@ -17,6 +17,7 @@
     <nav class="knowledge-subnav" aria-label="知识库子板块">
       <a class="nav-link" id="records-nav" aria-current="page" href="/knowledge">知识记录</a>
       <a class="nav-link" id="topics-nav" href="/knowledge?section=topics">知识专题</a>
+      <button id="content-export" class="quiet" type="button">导出内容</button>
     </nav>
     <section id="topics-area" hidden></section>
     <div id="records-area">
@@ -51,6 +52,17 @@
     </div>
     </div>
   </main>
+  <dialog id="content-export-dialog" aria-labelledby="content-export-heading">
+    <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
+    <h2 id="content-export-heading">导出 Markdown ZIP</h2>
+    <p class="meta">下划线、颜色、高亮、图片尺寸和合并单元格会降级。SQLite 备份保留完整资料。</p>
+    <div id="content-export-options" class="content-export-options"></div>
+    <p id="content-export-status" role="status"></p>
+    <div class="note-actions">
+      <button id="content-export-all" type="button">导出整库</button>
+      <button id="content-export-selected" class="primary" type="button" disabled>导出所选</button>
+    </div>
+  </dialog>
   <dialog id="tag-dialog" aria-labelledby="tag-heading" data-pane="tree">
     <div class="dialog-head">
       <h2 id="tag-heading">管理标签</h2><button id="tag-management-close" type="button" aria-label="关闭">×</button>
@@ -117,15 +129,14 @@
     </header>
     <div class="note-body">
       <article class="note-preview" hidden></article>
-      <label class="note-editor" hidden>
-        <span>Markdown 正文</span>
-        <textarea rows="14" placeholder="在这里写下你的知识…"></textarea>
-      </label>
+      <div class="note-editor" hidden></div>
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
     </div>
     <p class="note-status" role="status"></p>
     <footer class="note-actions">
       <button type="button" data-note-action="markdown">导出 Markdown</button>
+      <button type="button" data-note-action="html">导出 HTML</button>
+      <button type="button" data-note-action="pdf">导出 PDF</button>
       <button type="button" data-note-action="zip">导出 ZIP</button>
       <button type="button" data-note-action="image">插入图片</button>
       <button type="button" class="primary" data-note-action="edit">编辑知识</button>
