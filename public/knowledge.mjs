@@ -1,4 +1,4 @@
-import { closeToolMenu, link, readerBar, restoreReading, toolsMenu } from './knowledge-reader.mjs';
+import { closeToolMenu, link, restoreReading, toolsMenu } from './knowledge-reader.mjs';
 import { chooseArticle, mountTopics, topicHref } from './topics.mjs';
 import { annotationEditor } from './annotation-editor.mjs';
 import { createNoteDialog, noteRequest, saveNoteDownload } from './note-dialog.mjs';
@@ -172,7 +172,7 @@ async function loadList() {
     open.setAttribute('aria-expanded', String(note.id === selectedNote && !$('reader').hidden));
     open.setAttribute('aria-controls', 'reader');
     const text = el('span', null, 'knowledge-entry-text');
-    if (note.title) text.append(el('strong', note.title));
+    text.append(el('strong', note.title || '无标题知识'));
     if (note.excerpt) text.append(el('span', note.excerpt, 'knowledge-excerpt'));
     open.append(text);
     const names = note.tagIds.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean);
@@ -290,11 +290,10 @@ async function showNote(id, { external = false } = {}) {
   time.dateTime = note.createdAt;
   const article = el('article', null, 'note-preview');
   article.innerHTML = note.html;
-  const topics = el('section', null, 'detail-section');
+  const topics = el('section', null, 'reader-section');
   const topicList = el('div', null, 'knowledge-memberships');
-  topics.append(el('h3', '所属专题'), topicList, button('加入专题文章', () => {
-    void chooseArticle(id, renderMembership);
-  }));
+  topics.append(el('h3', '所属专题'), topicList);
+  const addToTopic = button('加入专题文章', () => { void chooseArticle(id, renderMembership); });
   async function renderMembership() {
     try {
       const { references } = await json(`${base}/${id}/topics`);
@@ -326,23 +325,53 @@ async function showNote(id, { external = false } = {}) {
         $('knowledge-status').textContent = '知识已删除';
       } catch (error) { report(error); }
     });
-  const actions = [button('编辑知识', () => editBody(note)), toolsMenu('更多', [remove]), close];
-  const links = el('section', null, 'detail-section');
+  let exporting = false;
+  async function exportNote(extension) {
+    if (exporting) return;
+    exporting = true;
+    try {
+      const filename = (note.title || '无标题知识').replace(/[<>:"/\\|?*]/g, '_').slice(0, 100);
+      await saveNoteDownload(filename + '.' + extension, extension,
+        () => noteRequest(`${base}/${id}/export.${extension}`));
+    } catch (error) {
+      if (error.name !== 'AbortError') report(error);
+    } finally { exporting = false; }
+  }
+  const exports = toolsMenu('导出', [
+    button('HTML', () => exportNote('html')),
+    button('PDF', () => exportNote('pdf')),
+    button('Markdown', () => exportNote('md')),
+    button('Markdown ZIP', () => exportNote('zip')),
+  ]);
+  const actions = el('div', null, 'knowledge-actions reader-actions');
+  const edit = button('编辑知识', () => editBody(note));
+  edit.className = 'reader-edit';
+  actions.append(edit, addToTopic, exports, toolsMenu('更多', [remove]), close);
+
+  const links = el('section', null, 'reader-section');
   if (note.related.length) {
     links.append(el('h3', '关联条目'));
+    const targets = el('div', null, 'reader-targets');
     for (const item of note.related) {
-      links.append(button(`${types[item.type]} · ${entityLabel(item)}`, () => preview(item).catch(report)));
+      targets.append(button(`${types[item.type]} · ${entityLabel(item)}`, () => preview(item).catch(report)));
     }
+    links.append(targets);
   }
   const names = note.tagIds.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean);
-  const header = readerBar(note.title, actions);
-  const heading = header.querySelector('h3');
+  const heading = el('h2', note.title || '无标题知识');
   heading.tabIndex = -1;
   const meta = el('div', null, 'entry-meta reader-meta');
   for (const name of names) meta.append(el('span', name, 'knowledge-tag'));
   meta.append(time);
-  reader.replaceChildren(header, meta, article, topics);
-  if (note.related.length) reader.append(links);
+  const header = el('header', null, 'reader-heading');
+  header.append(heading, meta, actions);
+  const paper = el('div', null, 'reader-paper');
+  paper.append(header, article);
+  const references = el('footer', null, 'reader-references');
+  references.append(topics);
+  if (note.related.length) references.append(links);
+  paper.append(references);
+  reader.replaceChildren(paper);
   reader.hidden = false;
   placeReader();
   if (moveFocus || (external && document.activeElement === document.body)) restoreReading(heading);
@@ -629,6 +658,7 @@ exportSelected.onclick = async () => {
 };
 
 if (topicsMode) {
+  $('knowledge-search').hidden = $('new-note').hidden = true;
   $('records-area').hidden = true;
   $('topics-area').hidden = false;
   $('records-nav').removeAttribute('aria-current');
