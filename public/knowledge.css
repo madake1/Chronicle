@@ -1,8 +1,9 @@
-.knowledge-main { max-width: 1392px; }
+.knowledge-main { max-width: 1560px; padding-inline: clamp(1rem, 3vw, 3rem); }
 .knowledge-page-head {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   border-bottom: 1px solid var(--line); margin-bottom: clamp(1.4rem, 3vw, 2.6rem);
 }
+.knowledge-page-head[hidden] { display: none; }
 .knowledge-page-head .knowledge-subnav { border: 0; margin: 0; padding: 0; gap: clamp(.5rem, 2vw, 1.35rem); }
 .knowledge-page-head .knowledge-subnav .nav-link {
   display: block; position: relative; border-radius: 0; padding: .9rem .1rem; white-space: nowrap;
@@ -60,13 +61,13 @@
 #reader { min-width: 0; }
 .reader-paper {
   position: relative; background: var(--panel); border: 1px solid var(--line); border-inline-start: 3px solid var(--accent);
-  border-radius: .65rem; padding: clamp(1rem, 4vw, 2.55rem);
+  border-radius: .65rem; padding: clamp(1rem, 2vw, 1.75rem);
 }
-.reader-heading, #reader .note-preview, .reader-references { max-inline-size: 43rem; margin-inline: auto; }
+.reader-heading, #reader .note-preview, .reader-references { margin-inline: 0; }
 .reader-heading h2 { font-size: clamp(1.55rem, 3.5vw, 2.55rem); margin: 0; line-height: 1.22; overflow-wrap: anywhere; }
 .reader-meta { margin-top: .65rem; }
 .knowledge-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
-.reader-title-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .55rem; padding-inline-end: max(0px, calc(2.55rem - clamp(1rem, 4vw, 2.55rem))); }
+.reader-title-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .55rem; padding-inline-end: 1.85rem; }
 .reader-actions { display: flex; align-items: center; gap: .15rem; }
 .reader-actions > button, .reader-actions > .topic-menu > summary, .reader-collapse {
   color: var(--muted); background: transparent; border: 0; border-radius: .35rem; min-height: 2rem;
@@ -181,3 +182,29 @@
 .content-export-options summary { cursor: pointer; padding: .55rem .25rem; overflow-wrap: anywhere; }
 .content-export-options label { padding: .3rem .25rem .3rem 1.4rem; }
 #content-export-count { margin-inline-end: auto; }
+
+.knowledge-editor-bar {
+  position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: .65rem; padding-block: .55rem .8rem;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+}
+.knowledge-editor-bar h1 { margin: 0; font-size: clamp(1.35rem, 2.4vw, 1.8rem); }
+.knowledge-editor-bar .note-actions { display: flex; gap: .5rem; }
+.knowledge-editor-bar .note-status { flex-basis: 100%; margin: 0; }
+.knowledge-editor-layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
+  align-items: start; gap: clamp(1rem, 2.5vw, 2rem); padding-top: 1.15rem;
+}
+.knowledge-writing { min-width: 0; }
+.knowledge-writing .note-edit-title input { font-size: 1.15rem; width: 100%; }
+.knowledge-writing .rich-toolbar { background: var(--panel); }
+.knowledge-writing .rich-body .tiptap {
+  min-height: max(22rem, 52dvh); background: var(--panel); padding: clamp(.8rem, 2vw, 1.45rem);
+  line-height: 1.75; font-size: 1.04rem;
+}
+.knowledge-editor-layout > [data-note-fields] { margin: 0; background: var(--panel); }
+.knowledge-editor-layout > [data-note-fields] details:first-child { border-top: 0; }
+@media (max-width: 760px) {
+  .knowledge-editor-layout { grid-template-columns: minmax(0, 1fr); }
+  .knowledge-writing .rich-body .tiptap { min-height: 45dvh; }
+}

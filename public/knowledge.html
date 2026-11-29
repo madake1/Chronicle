@@ -53,6 +53,23 @@
       </section>
     </div>
     </div>
+    <section id="knowledge-editor" aria-labelledby="note-title" hidden>
+      <header class="knowledge-editor-bar">
+        <h1 id="note-title" tabindex="-1"></h1>
+        <div class="note-actions">
+          <button type="button" data-note-action="cancel" hidden>取消</button>
+          <button type="button" class="primary" data-note-action="save" hidden>保存知识</button>
+        </div>
+        <p class="note-status" role="status"></p>
+      </header>
+      <div class="knowledge-editor-layout">
+        <div class="knowledge-writing">
+          <label class="note-edit-title" hidden>标题（可选）<input id="metadata-title" maxlength="180"></label>
+          <div class="note-editor" hidden></div>
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </div>
+      </div>
+    </section>
   </main>
   <dialog id="content-export-dialog" aria-labelledby="content-export-heading">
     <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
@@ -127,28 +144,6 @@
     <div class="dialog-head"><h2 id="related-title"></h2><button type="button" data-close aria-label="关闭">×</button></div>
     <article class="note-preview"></article>
     <div class="form-actions"><a id="related-jump">打开原条目</a></div>
-  </dialog>
-  <dialog id="note-dialog" aria-labelledby="note-title">
-    <header class="note-header">
-      <h2 id="note-title" tabindex="-1"></h2>
-      <button type="button" data-note-action="close" aria-label="关闭知识">×</button>
-    </header>
-    <div class="note-body">
-      <article class="note-preview" hidden></article>
-      <label class="note-edit-title" hidden>标题（可选）<input id="metadata-title" maxlength="180"></label>
-      <div class="note-editor" hidden></div>
-      <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-    </div>
-    <p class="note-status" role="status"></p>
-    <footer class="note-actions">
-      <button type="button" data-note-action="markdown">导出 Markdown</button>
-      <button type="button" data-note-action="html">导出 HTML</button>
-      <button type="button" data-note-action="pdf">导出 PDF</button>
-      <button type="button" data-note-action="zip">导出 ZIP</button>
-      <button type="button" data-note-action="cancel" hidden>取消</button>
-      <button type="button" class="primary" data-note-action="edit">编辑知识</button>
-      <button type="button" class="primary" data-note-action="save">保存知识</button>
-    </footer>
   </dialog>
 </body>
 </html>

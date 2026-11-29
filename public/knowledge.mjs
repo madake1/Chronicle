@@ -13,8 +13,25 @@ let collection = params.get('collection') ?? (selectedTopic === 'unfiled' ? 'unf
 if (selectedTopic === 'unfiled') selectedTopic = '';
 if (!['filed', 'unfiled'].includes(collection)) collection = '';
 const types = { knowledge: '知识', work: '作品', 'work-note': '作品笔记' };
-$('note-dialog').querySelector('.note-editor').after($('metadata-template').content);
-const editor = createNoteDialog($('note-dialog'), { entity: '知识', untitledFile: '无标题知识' });
+const editorPage = $('knowledge-editor');
+editorPage.querySelector('.knowledge-editor-layout').append($('metadata-template').content);
+const libraryArea = topicsMode ? $('topics-area') : $('records-area');
+const pageHead = document.querySelector('.knowledge-page-head');
+let editorReturn;
+const editor = createNoteDialog(editorPage, {
+  entity: '知识',
+  onVisibility(open) {
+    if (open) editorReturn = { focus: document.activeElement, scroll: window.scrollY };
+    libraryArea.hidden = pageHead.hidden = open;
+    if (open) window.scrollTo(0, 0);
+    else {
+      window.scrollTo(0, editorReturn.scroll);
+      if (editorReturn.focus instanceof HTMLElement && editorReturn.focus.isConnected) {
+        editorReturn.focus.focus({ preventScroll: true });
+      }
+    }
+  },
+});
 const entityKey = item => `${item.type}:${item.id}`;
 const entityLabel = item => item.title || item.excerpt || '无标题知识';
 const expandedTags = new Set();
@@ -235,7 +252,7 @@ function editBody(note = null, onSave) {
   const id = note?.id ?? crypto.randomUUID();
   editor.open({
     title: note?.title,
-    heading: note ? undefined : '记录知识',
+    heading: note ? '编辑知识' : '记录知识',
     url: `${base}/${id}`,
     draft: !note,
     edit: true,
@@ -250,7 +267,6 @@ function editBody(note = null, onSave) {
     },
     onSaved: async saved => {
       if (onSave) {
-        $('note-dialog').close();
         try { await onSave(saved); } catch (error) { report(error); }
         return;
       }

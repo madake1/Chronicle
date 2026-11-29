@@ -40,8 +40,10 @@ export async function saveNoteDownload(filename, extension, request) {
   }
 }
 
-export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'note' } = {}) {
-  const title = dialog.querySelector('h2');
+export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'note', onVisibility } = {}) {
+  const inline = Boolean(onVisibility);
+  const isOpen = () => inline ? !dialog.hidden : dialog.open;
+  const title = dialog.querySelector('.note-header h2, [id="note-title"]');
   const editorHost = dialog.querySelector('.note-editor');
   let editor;
   const preview = dialog.querySelector('.note-preview');
@@ -52,13 +54,13 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   const related = dialog.querySelector('[data-note-related]');
   const fields = dialog.querySelector('[data-note-fields]');
   const editTitle = dialog.querySelector('.note-edit-title');
-  controls.close.setAttribute('aria-label', `关闭${entity}`);
-  controls.edit.textContent = `编辑${entity}`;
+  controls.close?.setAttribute('aria-label', `关闭${entity}`);
+  if (controls.edit) controls.edit.textContent = `编辑${entity}`;
   controls.save.textContent = `保存${entity}`;
   let current;
 
   function dirty() {
-    return dialog.open && current?.editing && (JSON.stringify(editor?.getDocument()) !== current.baseline || current.metadata?.dirty());
+    return isOpen() && current?.editing && (JSON.stringify(editor?.getDocument()) !== current.baseline || current.metadata?.dirty());
   }
 
   function refresh() {
@@ -68,16 +70,15 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
       fields.hidden = !loaded || !editing;
       fields.disabled = fields.inert = busy;
     }
-    preview.hidden = !loaded || editing;
-    controls.edit.hidden = !loaded || editing;
+    if (preview) preview.hidden = !loaded || editing;
+    if (controls.edit) controls.edit.hidden = !loaded || editing;
     controls.save.hidden = !loaded || !editing;
-    controls.cancel.hidden = !loaded || !editing;
+    controls.cancel.hidden = !inline && (!loaded || !editing);
     if (editTitle) {
       editTitle.hidden = !loaded || !editing;
       editTitle.querySelector('input').disabled = busy;
     }
-    controls.markdown.hidden = !loaded || revision === null;
-    controls.zip.hidden = controls.pdf.hidden = controls.html.hidden = controls.markdown.hidden;
+    if (!inline) controls.zip.hidden = controls.pdf.hidden = controls.html.hidden = controls.markdown.hidden = !loaded || revision === null;
     for (const button of Object.values(controls)) button.disabled = busy;
     editor?.setEditable(loaded && editing && !busy);
   }
@@ -111,7 +112,20 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   function close() {
     if (!current || current.busy) return;
     if (dirty() && !confirm(`${entity}还没保存。要放弃这次修改吗？`)) return;
-    dialog.close();
+    if (inline) closeInline();
+    else dialog.close();
+  }
+
+  function cleanup() {
+    window.removeEventListener('beforeunload', warnBeforeUnload);
+    editor?.destroy();
+    editor = undefined;
+  }
+
+  function closeInline() {
+    dialog.hidden = true;
+    cleanup();
+    onVisibility(false);
   }
 
   async function loadEditor(document) {
@@ -136,20 +150,24 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   }
 
   function open({ title: noteTitle, heading, url, onSaved, draft = false, relatedUrl, metadata, edit = false }) {
-    if (dialog.open) return;
+    if (isOpen()) return;
     current = { onSaved, url, noteTitle, metadata,
       baseline: '', revision: null, editing: false, busy: false, loaded: false };
     title.textContent = heading ?? (noteTitle ? `${noteTitle} · ${entity}` : `无标题${entity}`);
     editor?.destroy();
     editor = undefined;
-    preview.replaceChildren();
+    preview?.replaceChildren();
     image.value = '';
     if (related) {
       related.hidden = !relatedUrl;
       if (relatedUrl) related.href = relatedUrl;
     }
     refresh();
-    dialog.showModal();
+    if (inline) {
+      dialog.hidden = false;
+      onVisibility(true);
+      title.focus({ preventScroll: true });
+    } else dialog.showModal();
     window.addEventListener('beforeunload', warnBeforeUnload);
     void run(async () => {
       const note = draft ? { revision: null, html: '' } :
@@ -158,32 +176,29 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
       current.revision = note.revision;
       metadata?.load(draft ? null : note);
       current.loaded = true;
-      showPreview(note.html);
-      if (note.revision === null || edit) showEditor();
+      if (preview) showPreview(note.html);
+      if (inline || note.revision === null || edit) showEditor();
       else title.focus();
       status.textContent = '';
     }, `正在打开${entity}…`);
   }
 
-  controls.edit.onclick = showEditor;
-  controls.close.onclick = controls.cancel.onclick = close;
-  dialog.addEventListener('cancel', event => {
-    event.preventDefault();
-    close();
-  });
+  controls.cancel.onclick = close;
+  if (!inline) {
+    controls.edit.onclick = showEditor;
+    controls.close.onclick = close;
+    dialog.addEventListener('cancel', event => {
+      event.preventDefault();
+      close();
+    });
+    dialog.addEventListener('close', () => { if (!isOpen()) cleanup(); });
+  }
   function warnBeforeUnload(event) {
     if (!dirty()) return;
     event.preventDefault();
     event.returnValue = '';
   }
 
-  dialog.addEventListener('close', () => {
-    if (!dialog.open) {
-      window.removeEventListener('beforeunload', warnBeforeUnload);
-      editor?.destroy();
-      editor = undefined;
-    }
-  });
   controls.save.onclick = () => run(async () => {
     if (editor.pending()) throw new Error('请等待图片上传或 Markdown 导入完成');
     if (current.metadata?.pending()) throw new Error('请等待标签创建完成');
@@ -193,6 +208,11 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ document: editor.getDocument(), revision: current.revision, metadata }),
     })).json();
+    if (inline) {
+      closeInline();
+      current.onSaved?.(note);
+      return;
+    }
     editor.setDocument(note.document);
     current.baseline = JSON.stringify(editor.getDocument());
     current.revision = note.revision;
@@ -228,9 +248,11 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     });
   }
 
-  controls.markdown.onclick = () => download('md');
-  controls.zip.onclick = () => download('zip');
-  controls.html.onclick = () => download('html');
-  controls.pdf.onclick = () => download('pdf');
+  if (!inline) {
+    controls.markdown.onclick = () => download('md');
+    controls.zip.onclick = () => download('zip');
+    controls.html.onclick = () => download('html');
+    controls.pdf.onclick = () => download('pdf');
+  }
   return { open };
 }
