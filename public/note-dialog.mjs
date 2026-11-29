@@ -51,6 +51,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     .map(button => [button.dataset.noteAction, button]));
   const related = dialog.querySelector('[data-note-related]');
   const fields = dialog.querySelector('[data-note-fields]');
+  const editTitle = dialog.querySelector('.note-edit-title');
   controls.close.setAttribute('aria-label', `关闭${entity}`);
   controls.edit.textContent = `编辑${entity}`;
   controls.save.textContent = `保存${entity}`;
@@ -70,7 +71,11 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     preview.hidden = !loaded || editing;
     controls.edit.hidden = !loaded || editing;
     controls.save.hidden = !loaded || !editing;
-    controls.image.hidden = !loaded || !editing;
+    controls.cancel.hidden = !loaded || !editing;
+    if (editTitle) {
+      editTitle.hidden = !loaded || !editing;
+      editTitle.querySelector('input').disabled = busy;
+    }
     controls.markdown.hidden = !loaded || revision === null;
     controls.zip.hidden = controls.pdf.hidden = controls.html.hidden = controls.markdown.hidden;
     for (const button of Object.values(controls)) button.disabled = busy;
@@ -116,6 +121,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     editor = createRichEditor(editorHost, {
       discard: name => noteRequest(assetsUrl + '/' + name, { method: 'DELETE', keepalive: true }),
       assetsUrl: () => assetsUrl,
+      pickImage: () => image.click(),
       async upload(file) {
         if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
         const response = await noteRequest(assetsUrl, {
@@ -160,7 +166,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   }
 
   controls.edit.onclick = showEditor;
-  controls.close.onclick = close;
+  controls.close.onclick = controls.cancel.onclick = close;
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
     close();
@@ -202,7 +208,6 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     status.textContent = `${entity}已保存`;
   }, `正在保存${entity}…`);
 
-  controls.image.onclick = () => image.click();
   image.onchange = () => {
     const file = image.files[0];
     image.value = '';

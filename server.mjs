@@ -279,18 +279,17 @@ const server = createServer(async (request, response) => {
       return send(response, 200, { document });
     }
     if (request.method === 'GET' && request.url === '/api/content/export-options') {
-      return send(response, 200, [
-        ...store.readWorks().filter(work => work.hasNote)
-          .map(work => ({ key: workDocument(work.id), title: work.title, kind: '作品笔记' })),
-        ...store.readKnowledge().notes
-          .map(note => ({ key: 'knowledge:' + note.id, title: note.title, kind: '知识' })),
-        ...store.readTopics().flatMap(topic => topic.articles
-          .map(article => ({ key: 'article:' + topic.id + ':' + article.id,
-            title: topic.title + ' / ' + article.title, kind: '专题文章' }))),
-      ]);
+      return send(response, 200, {
+        works: store.readWorks().filter(work => work.hasNote)
+          .map(work => ({ key: workDocument(work.id), title: work.title })),
+        knowledge: store.readKnowledge().notes.map(note => ({ key: 'knowledge:' + note.id, title: note.title })),
+        topics: store.readTopics().filter(topic => topic.articles.length).map(topic => ({
+          id: topic.id, title: topic.title,
+          articles: topic.articles.map(article => ({ key: 'article:' + topic.id + ':' + article.id, title: article.title })),
+        })),
+      });
     }
     if (request.url === '/api/content/export.zip') {
-      if (request.method === 'GET') return sendMarkdownZip(response, store, null);
       if (request.method === 'POST') {
         const { selection } = (await readJson(request, 128 * 1024)) ?? {};
         if (!Array.isArray(selection) || !selection.length || selection.length > 500 ||

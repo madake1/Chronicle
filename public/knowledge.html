@@ -56,11 +56,12 @@
     <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
     <h2 id="content-export-heading">导出 Markdown ZIP</h2>
     <p class="meta">下划线、颜色、高亮、图片尺寸和合并单元格会降级。SQLite 备份保留完整资料。</p>
+    <input id="content-export-search" type="search" aria-label="搜索导出条目" placeholder="搜索专题或条目">
     <div id="content-export-options" class="content-export-options"></div>
     <p id="content-export-status" role="status"></p>
     <div class="note-actions">
-      <button id="content-export-all" type="button">导出整库</button>
-      <button id="content-export-selected" class="primary" type="button" disabled>导出所选</button>
+      <span id="content-export-count" class="meta" aria-live="polite"></span>
+      <button id="content-export-selected" class="primary" type="button" disabled>导出 ZIP</button>
     </div>
   </dialog>
   <dialog id="tag-dialog" aria-labelledby="tag-heading" data-pane="tree">
@@ -98,16 +99,19 @@
   </dialog>
   <template id="metadata-template">
     <fieldset data-note-fields hidden>
-      <label>标题（可选）<input id="metadata-title" maxlength="180"></label>
       <details id="tag-fields"><summary>标签</summary>
         <input id="tag-search" type="search" placeholder="搜索标签" aria-label="搜索标签">
+        <div id="selected-note-tags" class="selected-note-tags"></div>
         <div id="tag-choices" class="knowledge-choices"></div>
-        <label>新标签<input id="inline-tag" maxlength="100"></label>
-        <label>上级标签<select id="inline-parent"></select></label>
-        <button id="inline-add" type="button">新建并选中</button>
+        <details id="inline-tag-form"><summary>新建标签</summary>
+          <label>新标签<input id="inline-tag" maxlength="100"></label>
+          <label>上级标签<select id="inline-parent"></select></label>
+          <button id="inline-add" type="button">新建并选中</button>
+        </details>
       </details>
-      <details id="relation-fields"><summary>关联条目</summary>
-        <input id="target-search" type="search" placeholder="搜索知识、作品或作品笔记" aria-label="搜索关联对象">
+      <details id="relation-fields"><summary>关联作品</summary>
+        <input id="target-search" type="search" placeholder="搜索作品名称" aria-label="搜索关联作品">
+        <div id="selected-note-works" class="selected-note-tags"></div>
         <div id="target-choices" class="knowledge-choices"></div>
       </details>
       <details id="annotation-fields"><summary>时空标注</summary>
@@ -129,6 +133,7 @@
     </header>
     <div class="note-body">
       <article class="note-preview" hidden></article>
+      <label class="note-edit-title" hidden>标题（可选）<input id="metadata-title" maxlength="180"></label>
       <div class="note-editor" hidden></div>
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
     </div>
@@ -138,7 +143,7 @@
       <button type="button" data-note-action="html">导出 HTML</button>
       <button type="button" data-note-action="pdf">导出 PDF</button>
       <button type="button" data-note-action="zip">导出 ZIP</button>
-      <button type="button" data-note-action="image">插入图片</button>
+      <button type="button" data-note-action="cancel" hidden>取消</button>
       <button type="button" class="primary" data-note-action="edit">编辑知识</button>
       <button type="button" class="primary" data-note-action="save">保存知识</button>
     </footer>

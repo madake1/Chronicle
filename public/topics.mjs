@@ -143,7 +143,12 @@ export async function mountTopics(root, params, editKnowledge) {
   const navigate = (topic, article, block) => { dirty = false; location.href = topicHref(topic, article, block); };
 
   function mountEditor(create, host, document, url, onUpdate, onError, draft = false) {
+    const input = element('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/gif,image/webp';
+    input.hidden = true;
     const editor = create(host, {
+      pickImage: () => input.click(),
       assetsUrl: () => url,
       discard: name => noteRequest(url + '/' + name, { method: 'DELETE', keepalive: true }),
       async upload(file) {
@@ -156,18 +161,12 @@ export async function mountTopics(root, params, editKnowledge) {
       onUpdate, onError,
     });
     editor.setDocument(document);
-    if (url) {
-      const input = element('input');
-      input.type = 'file';
-      input.accept = 'image/png,image/jpeg,image/gif,image/webp';
-      input.hidden = true;
-      input.onchange = () => {
-        const files = [...input.files];
-        input.value = '';
-        void editor.insertFiles(files).catch(onError);
-      };
-      host.prepend(action('插入图片', () => input.click()), input);
-    }
+    input.onchange = () => {
+      const files = [...input.files];
+      input.value = '';
+      void editor.insertFiles(files).catch(onError);
+    };
+    host.append(input);
     return editor;
   }
 

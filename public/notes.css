@@ -84,3 +84,28 @@
   .note-actions button { flex: 1 1 auto; }
   #library :is(th, td):is(:nth-child(3), :nth-child(5), :nth-child(6)) { display: none; }
 }
+
+.rich-group { display: inline-flex; align-items: center; gap: .15rem; }
+.rich-group[hidden], .rich-overflow[hidden] { display: none; }
+.rich-group + .rich-group:not([hidden]) { border-inline-start: 1px solid var(--line); padding-inline-start: .3rem; }
+.rich-toolbar :is(button, summary) { min-height: 2rem; padding: .3rem .45rem; }
+.rich-toolbar .rich-mark { min-width: 1.9rem; }
+.rich-mark[aria-label="粗体"] { font-weight: 700; }
+.rich-mark[aria-label="斜体"] { font-style: italic; }
+.rich-mark[aria-label="下划线"] { text-decoration: underline; }
+.rich-menu { position: relative; }
+.rich-menu summary { cursor: pointer; font-size: .85rem; white-space: nowrap; }
+.rich-menu-panel {
+  position: absolute; inset-block-start: 100%; inset-inline-start: 0; z-index: 3;
+  display: grid; gap: .2rem; width: max-content; max-width: 75vw;
+  padding: .4rem; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: .4rem; box-shadow: 0 .3rem .8rem #0002;
+}
+.rich-menu:not([open]) .rich-menu-panel { display: none; }
+.rich-menu-panel button { text-align: start; }
+.rich-overflow .rich-menu-panel { inset-inline-start: auto; inset-inline-end: 0; }
+@media (max-width: 600px) {
+  .rich-toolbar { gap: .2rem; }
+  .rich-toolbar :is(button, summary) { padding-inline: .3rem; }
+  .rich-group:nth-child(n+4) .rich-menu-panel { inset-inline-start: auto; inset-inline-end: 0; }
+}
