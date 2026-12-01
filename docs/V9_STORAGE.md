@@ -1,6 +1,6 @@
-# V9.0 个人资料存储
+# V9 个人资料存储
 
-V9 使用全新 SQLite 库。V7.1 和 V8 的文件格式及迁移不进入 V9。V8 已合入 main，V7.1 停止分发，历史标签保留。旧 release 分支流程暂停。V9.1 使用 Tiptap 编辑和渲染四类正文，支持单篇 HTML、PDF 和按条目或整库的 Markdown ZIP。V9.2 做界面优化。
+V9.2.0 使用 SQLite 和 Tiptap JSON 编辑及渲染四类正文，支持单篇 HTML、PDF 和按所选条目的 Markdown ZIP。V7.1 和 V8 的文件库与操作流程属于历史记录。V9.2 延续 V9.1 的存储格式，可升级 V9.0 的 SQLite 库。
 
 ## 数据与事务
 

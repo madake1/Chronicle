@@ -2,7 +2,6 @@ import { Editor } from '@tiptap/core';
 import { documentExtensions } from '../personal-document-schema.mjs';
 
 const actions = [
-  ['标题', 'toggleHeading', { level: 2 }],
   ['粗体', 'toggleBold'], ['斜体', 'toggleItalic'], ['下划线', 'toggleUnderline'], ['删除线', 'toggleStrike'],
   ['项目列表', 'toggleBulletList'], ['编号列表', 'toggleOrderedList'], ['引用', 'toggleBlockquote'],
   ['分割线', 'setHorizontalRule'], ['行内代码', 'toggleCode'], ['代码块', 'toggleCodeBlock'],
@@ -15,7 +14,7 @@ const empty = { type: 'doc', content: [{ type: 'paragraph' }] };
 const attachmentName = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
 const copyType = 'application/x-chronicle-image+json';
 
-export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = () => {}, onError }) {
+export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, onUpdate = () => {}, onError }) {
   const toolbar = document.createElement('div');
   toolbar.className = 'rich-toolbar';
   toolbar.setAttribute('role', 'group');
@@ -104,13 +103,53 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     },
   });
 
-  function button(label, action) {
+  function group() {
+    const node = document.createElement('div');
+    node.className = 'rich-group';
+    toolbar.append(node);
+    return node;
+  }
+  function menu(label, parent) {
+    const details = document.createElement('details');
+    details.className = 'rich-menu';
+    const summary = document.createElement('summary');
+    summary.textContent = label;
+    const panel = document.createElement('div');
+    panel.className = 'rich-menu-panel';
+    details.append(summary, panel);
+    details.addEventListener('toggle', () => {
+      if (!details.open) return;
+      for (const other of toolbar.querySelectorAll('details[open]')) if (other !== details) other.open = false;
+    });
+    details.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !details.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      details.open = false;
+      summary.focus();
+    });
+    parent.append(details);
+    return panel;
+  }
+  toolbar.addEventListener('focusout', event => {
+    if (!toolbar.contains(event.relatedTarget)) {
+      for (const details of toolbar.querySelectorAll('details[open]')) details.open = false;
+    }
+  });
+  function button(label, action, parent, visibleLabel = label) {
     const element = document.createElement('button');
     element.type = 'button';
-    element.textContent = label;
+    element.textContent = visibleLabel;
+    element.title = label;
+    element.setAttribute('aria-label', label);
     element.addEventListener('mousedown', event => event.preventDefault());
-    element.onclick = action;
-    toolbar.append(element);
+    element.onclick = () => {
+      const details = element.closest('details');
+      if (details) details.open = false;
+      action();
+    };
+    parent.append(element);
+    return element;
   }
   const markdownFile = document.createElement('input');
   markdownFile.type = 'file';
@@ -133,11 +172,48 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     } catch (error) { onError(error); }
     finally { pending--; }
   };
-  button('导入 Markdown', () => markdownFile.click());
-  button('段落', () => editor.chain().focus().setNode('paragraph').run());
+  const style = menu('正文', group());
+  const formatting = group();
+  const lists = group();
+  const insertion = group();
+  const history = group();
+  const insertMore = menu('插入', insertion);
+  const color = menu('颜色', formatting);
+  const more = menu('更多', toolbar);
+  more.parentElement.classList.add('rich-overflow');
+  const narrow = matchMedia('(max-width: 600px)');
+  const adaptive = [];
+  const tableTools = group();
+  tableTools.hidden = true;
+  button('导入 Markdown', () => markdownFile.click(), insertMore);
+  const levels = ['一级标题', '二级标题', '三级标题', '四级标题', '五级标题', '六级标题'];
+  const paragraph = button('正文', () => editor.chain().focus().setParagraph().run(), style);
+  const headings = levels.slice(0, 3).map((label, index) =>
+    button(label, () => editor.chain().focus().setHeading({ level: index + 1 }).run(), style));
+  const styleLabel = style.parentElement.querySelector('summary');
+  const primary = { 粗体: 'B', 斜体: 'I', 下划线: 'U' };
   for (const [label, command, options] of actions) {
-    button(label, () => editor.chain().focus()[command](options).run());
+    let parent = insertMore;
+    if (Object.hasOwn(primary, label)) parent = formatting;
+    else if (['项目列表', '编号列表'].includes(label)) parent = lists;
+    else if (['加行', '删行', '加列', '删列'].includes(label)) parent = tableTools;
+    else if (['撤销', '重做'].includes(label)) parent = history;
+    const control = button(label, () => editor.chain().focus()[command](options).run(), parent,
+      primary[label] ?? ({ 撤销: '↶', 重做: '↷' })[label] ?? label);
+    if (parent === lists || parent === history) adaptive.push({ control, parent });
   }
+  for (const label of Object.keys(primary)) {
+    const control = formatting.querySelector('[aria-label="' + label + '"]');
+    formatting.insertBefore(control, color.parentElement);
+    control.classList.add('rich-mark');
+  }
+  function resizeToolbar() {
+    for (const { control, parent } of adaptive) (narrow.matches ? more : parent).append(control);
+    more.parentElement.hidden = !narrow.matches;
+    lists.hidden = history.hidden = narrow.matches;
+  }
+  narrow.addEventListener('change', resizeToolbar);
+  resizeToolbar();
   for (const [label, mark, initial] of [['文字颜色', 'textColor', '#1565c0'], ['高亮', 'highlight', '#ffcc80']]) {
     const picker = document.createElement('input');
     picker.type = 'color';
@@ -147,8 +223,8 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     const group = document.createElement('label');
     group.textContent = label;
     group.append(picker);
-    toolbar.append(group);
-    button('清除' + label, () => editor.chain().focus().unsetMark(mark).run());
+    color.append(group);
+    button('清除' + label, () => editor.chain().focus().unsetMark(mark).run(), color);
   }
   button('链接', () => {
     const url = prompt('链接地址，留空可移除链接', editor.getAttributes('link').href ?? '');
@@ -157,7 +233,14 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     if (!url.trim()) chain.unsetLink().run();
     else if (/^(https?:\/\/|mailto:)/i.test(url.trim())) chain.setLink({ href: url.trim() }).run();
     else onError(new Error('请输入有效的 HTTPS、HTTP 或邮件链接'));
-  });
+  }, insertion);
+  insertion.insertBefore(insertion.lastChild, insertMore.parentElement);
+  if (pickImage) {
+    const image = button('插入图片', pickImage, insertion, '图片');
+    insertion.insertBefore(image, insertMore.parentElement);
+  }
+  const imageTools = group();
+  imageTools.hidden = true;
   button('图片宽度', () => {
     if (editor.state.selection.node?.type.name !== 'image') {
       onError(new Error('请先选中图片'));
@@ -171,7 +254,17 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
       return;
     }
     editor.chain().focus().updateAttributes('image', { width, height: null }).run();
-  });
+  }, imageTools);
+  function updateTools() {
+    const level = editor.getAttributes('heading').level;
+    styleLabel.textContent = levels[level - 1] ?? '正文';
+    paragraph.setAttribute('aria-pressed', String(editor.isActive('paragraph')));
+    headings.forEach((control, index) => control.setAttribute('aria-pressed', String(level === index + 1)));
+    tableTools.hidden = !editor.isActive('table');
+    imageTools.hidden = editor.state.selection.node?.type.name !== 'image';
+  }
+  editor.on('transaction', updateTools);
+  updateTools();
 
   let generation = 0;
   let pending = 0;
@@ -219,6 +312,6 @@ export function createRichEditor(host, { assetsUrl, upload, discard, onUpdate = 
     focus() { editor.commands.focus(); },
     pending: () => pending > 0,
     insertFiles,
-    destroy() { generation++; releaseDrafts(); editor.destroy(); },
+    destroy() { narrow.removeEventListener('change', resizeToolbar); generation++; releaseDrafts(); editor.destroy(); },
   };
 }

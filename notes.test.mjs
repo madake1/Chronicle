@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
-import { cp, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,15 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     }
     let address = await start();
     const request = (path, options) => fetch(address + path, options);
+    await t.test('便携包可选区域事件可从独立历史资料目录读取', async () => {
+      const path = '/atlas/events-regional.json';
+      assert.deepEqual(await (await request(path)).json(), { version: 'regional-not-installed', events: [] });
+      const atlas = join(root, 'atlas-data');
+      await mkdir(atlas, { recursive: true });
+      const dataset = { version: 'local-fixture', events: [] };
+      await writeFile(join(atlas, 'events-regional.json'), JSON.stringify(dataset));
+      assert.deepEqual(await (await request(path)).json(), dataset);
+    });
     const assets = new Map();
     const fixture = source => markdownDocument(source, name => assets.get(name));
     const put = (path, value) => request(path, {
@@ -141,8 +150,19 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const draft = await get(first);
       const payload = {
         version: draft.metadataVersion, title: '史料摘录', tagIds: [parent.id, child.id],
-        related: [{ type: 'knowledge', id: b }, { type: 'work', id }, { type: 'work-note', id }],
+        related: [{ type: 'work', id }],
       };
+      for (const legacy of [{ type: 'knowledge', id: b }, { type: 'work-note', id }]) {
+        assert.equal((await put(first + '/metadata', { ...payload, related: [legacy] })).status, 400);
+      }
+      const legacyDb = new DatabaseSync(join(root, 'data', 'chronicle.sqlite'));
+      try {
+        const insert = legacyDb.prepare('INSERT INTO relations VALUES (?, ?)');
+        for (const target of ['knowledge:' + b, 'work-note:' + id]) {
+          insert.run(...['knowledge:' + a, target].sort());
+        }
+      } finally { legacyDb.close(); }
+      payload.version = (await get(first)).metadataVersion;
       assert.equal((await put(first + '/metadata', payload)).status, 200);
       assert.equal((await put(first + '/metadata', payload)).status, 409);
       const queryTargets = text => get(base + '/targets?q=' + encodeURIComponent(text));
@@ -635,8 +655,16 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
         new RegExp('assets/' + blockPhoto.name.replace('.', '\\.')));
       assert.deepEqual(Buffer.from(archive[directory + '/blocks/' + blockId + '/assets/' + blockPhoto.name]), png);
       assert.ok(archive['knowledge/' + noteId + '/note.md']);
-      const whole = await download();
-      assert.equal(JSON.parse(Buffer.from(whole['manifest.json']).toString()).scope, 'library');
+      const options = await get('/api/content/export-options');
+      assert.deepEqual(options.topics.find(item => item.id === topicId), {
+        id: topicId, title: '原生专题', articles: [{ key: 'article:' + topicId + ':' + article.id, title: '文章' }],
+      });
+      assert.ok(options.knowledge.some(item => item.key === 'knowledge:' + noteId));
+      assert.ok(options.works.some(item => item.key.startsWith('work-note:')));
+      assert.equal((await request('/api/content/export.zip')).status, 404);
+      const articleOnly = await download({ method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selection: selection.slice(0, 1) }) });
+      assert.ok(articleOnly['knowledge/' + noteId + '/note.md']);
       assert.deepEqual(await get(topicPath + '?article=' + article.id), detail);
 
       const closed = once(server, 'exit');

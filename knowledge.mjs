@@ -99,14 +99,16 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     }
     const own = `knowledge:${note.id}`;
     if (input.version !== version) fail(409, '知识元数据已变更，请复制草稿，重新打开后核对');
+    const legacy = new Set(related(state, catalogue, own).filter(item => item.type !== 'work').map(key));
     const links = new Set();
     for (const item of input.related) {
       if (!kinds.has(item?.type) || typeof item.id !== 'string' || !idPattern.test(item.id) ||
           key(item) === own || !catalogue.has(key(item))) fail(400, '存在无效的关联目标');
-      links.add(key(item));
+      if (item.type !== 'work' && !legacy.has(key(item))) fail(400, '只能新增作品关联');
+      if (item.type === 'work') links.add(key(item));
     }
     if (Object.hasOwn(input, 'annotations')) note.annotations = saveAnnotations(input.annotations);
-    state.relations = state.relations.filter(pair => !pair.includes(own));
+    state.relations = state.relations.filter(pair => !pair.includes(own) || legacy.has(pair.find(target => target !== own)));
     for (const link of links) state.relations.push([own, link].sort());
     Object.assign(note, { title: input.title.trim(), tagIds: [...new Set(input.tagIds)], updatedAt: new Date().toISOString() });
   }

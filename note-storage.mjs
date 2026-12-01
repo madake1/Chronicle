@@ -158,14 +158,14 @@ export function exportLibraryMarkdown(store, selection) {
   const { notes, tags, relations } = store.readKnowledge();
   const works = store.readWorks();
   const topics = store.readTopics();
-  const wanted = selection && new Set(selection);
+  const wanted = new Set(selection);
   const available = new Set([
     ...notes.map(note => knowledgeDocument(note.id)),
     ...works.filter(work => work.hasNote).map(work => workDocument(work.id)),
     ...topics.flatMap(topic => topic.articles.map(article => 'article:' + topic.id + ':' + article.id)),
   ]);
-  if (wanted && [...wanted].some(key => !available.has(key))) throw new NoteError(404, '部分导出条目已不存在');
-  const selected = key => !wanted || wanted.has(key);
+  if ([...wanted].some(key => !available.has(key))) throw new NoteError(404, '部分导出条目已不存在');
+  const selected = key => wanted.has(key);
   const usedTopics = [];
   const usedKnowledge = new Set();
   const usedWorks = new Set();
@@ -183,7 +183,7 @@ export function exportLibraryMarkdown(store, selection) {
 
   for (const topic of topics) {
     const articles = topic.articles.filter(article => selected('article:' + topic.id + ':' + article.id));
-    if (wanted && !articles.length) continue;
+    if (!articles.length) continue;
     const directory = 'topics/' + topic.id;
     addDocument(directory + '/overview', overviewDocument(topic.id));
     usedTopics.push({ ...topic, articles });
@@ -212,15 +212,15 @@ export function exportLibraryMarkdown(store, selection) {
   }
   for (const work of works) {
     const owner = workDocument(work.id);
-    if (wanted && !selected(owner)) continue;
+    if (!selected(owner)) continue;
     usedWorks.add(work.id);
     if (work.hasNote) addDocument('works/' + work.id, owner);
   }
   add('README.md', Buffer.from('# Chronicle Markdown 导出\n\n' + markdownLimitations + '\n'));
   add('manifest.json', Buffer.from(JSON.stringify({
-    version: 1, scope: wanted ? 'selection' : 'library', limitations: markdownLimitations,
+    version: 1, scope: 'selection', limitations: markdownLimitations,
     works: works.filter(work => usedWorks.has(work.id)), knowledge: notes.filter(note => usedKnowledge.has(note.id)),
-    tags, relations: relations.filter(pair => !wanted || pair.some(key =>
+    tags, relations: relations.filter(pair => pair.some(key =>
       key.startsWith('knowledge:') ? usedKnowledge.has(key.slice(10)) :
         usedWorks.has(key.slice(key.indexOf(':') + 1)))),
     topics: usedTopics,

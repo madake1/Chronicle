@@ -14,21 +14,22 @@
 <body>
   <header class="top" data-app-shell></header>
   <main class="knowledge-main">
-    <nav class="knowledge-subnav" aria-label="知识库子板块">
-      <a class="nav-link" id="records-nav" aria-current="page" href="/knowledge">知识记录</a>
-      <a class="nav-link" id="topics-nav" href="/knowledge?section=topics">知识专题</a>
-      <button id="content-export" class="quiet" type="button">导出内容</button>
-    </nav>
+    <header class="knowledge-page-head">
+      <nav class="knowledge-subnav" aria-label="知识库子板块">
+        <a class="nav-link" id="records-nav" aria-current="page" href="/knowledge">知识记录</a>
+        <a class="nav-link" id="topics-nav" href="/knowledge?section=topics">知识专题</a>
+      </nav>
+      <div class="knowledge-page-actions">
+        <input id="knowledge-search" type="search" aria-label="搜索标题、正文或标签" placeholder="搜索标题、正文或标签">
+        <button id="new-note" class="primary" type="button">＋ 记录知识</button>
+        <button id="content-export" class="quiet" type="button">导出内容</button>
+      </div>
+    </header>
     <section id="topics-area" hidden></section>
     <div id="records-area">
-    <div class="knowledge-heading">
-      <div class="record-heading"><h1>知识库</h1><button id="manage-tags" class="quiet" type="button">管理标签</button></div>
-      <input id="knowledge-search" type="search" aria-label="搜索标题、正文或标签" placeholder="搜索标题、正文或标签">
-      <button id="new-note" class="primary" type="button">＋ 记录知识</button>
-    </div>
     <p id="knowledge-status" role="status"></p>
     <div class="knowledge-layout">
-      <aside class="panel knowledge-panel knowledge-index" aria-label="标签索引">
+      <aside class="knowledge-index" aria-label="标签索引">
         <div class="knowledge-actions record-navigation">
           <button id="all" type="button">全部知识</button>
           <button id="untagged" type="button">无标签知识</button>
@@ -36,11 +37,12 @@
         <details id="tag-index" open>
           <summary>标签索引</summary>
           <div id="tag-tree"></div>
+          <button id="manage-tags" class="quiet" type="button">管理标签</button>
         </details>
       </aside>
-      <section class="panel knowledge-panel" aria-label="知识列表">
+      <section class="knowledge-results" aria-label="知识列表">
         <div class="knowledge-list-heading">
-          <div><h2 id="list-heading" tabindex="-1">全部知识</h2><span id="list-count" class="meta" aria-live="polite"></span></div>
+          <div><h1 id="list-heading" tabindex="-1">全部知识</h1><span id="list-count" class="meta" aria-live="polite"></span></div>
           <label class="collection-filter">收录状态 <select id="collection-filter" aria-label="收录状态">
             <option value="">全部</option><option value="filed">已收录</option><option value="unfiled">未收录</option>
           </select></label>
@@ -51,16 +53,34 @@
       </section>
     </div>
     </div>
+    <section id="knowledge-editor" aria-labelledby="note-title" hidden>
+      <header class="knowledge-editor-bar">
+        <h1 id="note-title" tabindex="-1"></h1>
+        <div class="note-actions">
+          <button type="button" data-note-action="cancel" hidden>取消</button>
+          <button type="button" class="primary" data-note-action="save" hidden>保存知识</button>
+        </div>
+        <p class="note-status" role="status"></p>
+      </header>
+      <div class="knowledge-editor-layout">
+        <div class="knowledge-writing">
+          <label class="note-edit-title" hidden>标题（可选）<input id="metadata-title" maxlength="180"></label>
+          <div class="note-editor" hidden></div>
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </div>
+      </div>
+    </section>
   </main>
   <dialog id="content-export-dialog" aria-labelledby="content-export-heading">
     <form method="dialog"><button type="submit" aria-label="关闭">×</button></form>
     <h2 id="content-export-heading">导出 Markdown ZIP</h2>
     <p class="meta">下划线、颜色、高亮、图片尺寸和合并单元格会降级。SQLite 备份保留完整资料。</p>
+    <input id="content-export-search" type="search" aria-label="搜索导出条目" placeholder="搜索专题或条目">
     <div id="content-export-options" class="content-export-options"></div>
     <p id="content-export-status" role="status"></p>
     <div class="note-actions">
-      <button id="content-export-all" type="button">导出整库</button>
-      <button id="content-export-selected" class="primary" type="button" disabled>导出所选</button>
+      <span id="content-export-count" class="meta" aria-live="polite"></span>
+      <button id="content-export-selected" class="primary" type="button" disabled>导出 ZIP</button>
     </div>
   </dialog>
   <dialog id="tag-dialog" aria-labelledby="tag-heading" data-pane="tree">
@@ -98,16 +118,19 @@
   </dialog>
   <template id="metadata-template">
     <fieldset data-note-fields hidden>
-      <label>标题（可选）<input id="metadata-title" maxlength="180"></label>
       <details id="tag-fields"><summary>标签</summary>
         <input id="tag-search" type="search" placeholder="搜索标签" aria-label="搜索标签">
+        <div id="selected-note-tags" class="selected-note-tags"></div>
         <div id="tag-choices" class="knowledge-choices"></div>
-        <label>新标签<input id="inline-tag" maxlength="100"></label>
-        <label>上级标签<select id="inline-parent"></select></label>
-        <button id="inline-add" type="button">新建并选中</button>
+        <details id="inline-tag-form"><summary>新建标签</summary>
+          <label>新标签<input id="inline-tag" maxlength="100"></label>
+          <label>上级标签<select id="inline-parent"></select></label>
+          <button id="inline-add" type="button">新建并选中</button>
+        </details>
       </details>
-      <details id="relation-fields"><summary>关联条目</summary>
-        <input id="target-search" type="search" placeholder="搜索知识、作品或作品笔记" aria-label="搜索关联对象">
+      <details id="relation-fields"><summary>关联作品</summary>
+        <input id="target-search" type="search" placeholder="搜索作品名称" aria-label="搜索关联作品">
+        <div id="selected-note-works" class="selected-note-tags"></div>
         <div id="target-choices" class="knowledge-choices"></div>
       </details>
       <details id="annotation-fields"><summary>时空标注</summary>
@@ -121,27 +144,6 @@
     <div class="dialog-head"><h2 id="related-title"></h2><button type="button" data-close aria-label="关闭">×</button></div>
     <article class="note-preview"></article>
     <div class="form-actions"><a id="related-jump">打开原条目</a></div>
-  </dialog>
-  <dialog id="note-dialog" aria-labelledby="note-title">
-    <header class="note-header">
-      <h2 id="note-title" tabindex="-1"></h2>
-      <button type="button" data-note-action="close" aria-label="关闭知识">×</button>
-    </header>
-    <div class="note-body">
-      <article class="note-preview" hidden></article>
-      <div class="note-editor" hidden></div>
-      <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-    </div>
-    <p class="note-status" role="status"></p>
-    <footer class="note-actions">
-      <button type="button" data-note-action="markdown">导出 Markdown</button>
-      <button type="button" data-note-action="html">导出 HTML</button>
-      <button type="button" data-note-action="pdf">导出 PDF</button>
-      <button type="button" data-note-action="zip">导出 ZIP</button>
-      <button type="button" data-note-action="image">插入图片</button>
-      <button type="button" class="primary" data-note-action="edit">编辑知识</button>
-      <button type="button" class="primary" data-note-action="save">保存知识</button>
-    </footer>
   </dialog>
 </body>
 </html>
