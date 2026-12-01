@@ -1,16 +1,26 @@
 import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
+import { describe } from '../../public/chronology.mjs';
+import { mobileTimelineRows, mountTimeline } from './timeline.mjs';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
 const report = error => { status.textContent = error.message; };
 let notes = [];
 let tags = [];
+let works = [];
+let relations = [];
 let current;
 let editor;
 let granted;
 let baseline;
-let screen = 'catalog';
+const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库' };
+const positions = new Map();
+const history = [];
+const content = $('content');
+let screen = 'works';
+let page = 'works';
+let activeId;
 let saving = false;
 
 function call(operation, value = {}) {
@@ -20,10 +30,19 @@ function call(operation, value = {}) {
 }
 function view(name) {
   screen = name;
-  for (const section of ['catalog', 'reader', 'draft']) $(section).hidden = section !== name;
-  for (const action of ['new', 'backup']) $(action).hidden = name !== 'catalog';
+  for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft']) $(section).hidden = section !== name;
+  $('new').hidden = name !== 'catalog';
+  $('library-menu').hidden = !Object.hasOwn(pages, name);
+  $('library-menu').open = false;
+  $('page-title').textContent = name === 'draft' ? '编辑知识' : pages[page];
+  for (const button of document.querySelectorAll('[data-page]')) {
+    if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  document.body.classList.toggle('editing', name === 'draft');
   status.textContent = '';
-  window.scrollTo(0, 0);
+  content.scrollTop = positions.get(name) ?? 0;
+  if (name === 'timeline') timeline.render();
 }
 function attempt(action) {
   return async event => {
@@ -33,38 +52,135 @@ function attempt(action) {
 }
 const label = note => note.title || '无标题知识';
 const assetPath = id => '/api/knowledge/' + id + '/assets';
+const timeline = mountTimeline({
+  axis: $('axis'), range: $('year-range'), group: $('axis-group'), unknown: $('unknown'),
+  fit: $('zoom-fit'), zoomIn: $('zoom-in'), zoomOut: $('zoom-out'),
+  open: (kind, id) => void attempt(() => openDetail(kind, id))(),
+});
+
+function el(tag, text) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function action(text, handler) {
+  const control = el('button', text);
+  control.type = 'button';
+  control.onclick = attempt(handler);
+  return control;
+}
+
+function listEntry(title, details, handler) {
+  const item = el('li');
+  const button = action(title, handler);
+  for (const line of details.filter(Boolean)) button.append(el('small', line));
+  item.append(button);
+  return item;
+}
 
 function refresh() {
-  ({ notes, tags } = call('list'));
+  ({ notes, tags, works, relations } = call('list'));
   renderList();
+  renderWorks();
+  timeline.update(mobileTimelineRows(works, notes, tags));
 }
 function renderList() {
   const query = $('search').value.trim().toLocaleLowerCase();
   const visible = notes.filter(note => (note.title + '\n' + note.text).toLocaleLowerCase().includes(query));
-  $('notes').replaceChildren(...visible.map(note => {
-    const li = document.createElement('li');
-    const button = document.createElement('button');
-    button.textContent = label(note);
-    if (note.text) {
-      const excerpt = document.createElement('small');
-      excerpt.textContent = note.text.slice(0, 110);
-      button.append(excerpt);
-    }
-    button.onclick = attempt(() => read(note.id));
-    li.append(button);
-    return li;
-  }));
+  $('notes').replaceChildren(...visible.map(note => listEntry(label(note),
+    [note.text.slice(0, 110), tagNames(note.tagIds)], () => openDetail('knowledge', note.id))));
   if (!visible.length) {
     const empty = document.createElement('li');
     empty.textContent = query ? '没有匹配的知识' : '暂无知识';
     $('notes').append(empty);
   }
 }
+function tagNames(ids = []) {
+  return ids.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean).join(' · ');
+}
+
+const experienceDate = work => work.experience?.endedOn ?? work.experience?.startedOn ?? '';
+function experienceText(work) {
+  const { startedOn, endedOn, lastExperiencedOn, durationMinutes } = work.experience ?? {};
+  return [
+    startedOn && endedOn ? startedOn + ' — ' + endedOn : startedOn || endedOn || lastExperiencedOn,
+    Number.isInteger(durationMinutes) ? durationMinutes + ' 分钟' : '',
+  ].filter(Boolean).join(' · ');
+}
+
+function renderWorks() {
+  const query = $('work-search').value.trim().toLocaleLowerCase();
+  const visible = works.filter(work => [work.title, work.type, work.synopsis, work.notes]
+    .some(value => value?.toLocaleLowerCase().includes(query)));
+  visible.sort((a, b) => experienceDate(b).localeCompare(experienceDate(a)));
+  $('work-list').replaceChildren(...(visible.length
+    ? visible.map(work => listEntry(work.title,
+      [[work.type, experienceText(work)].filter(Boolean).join(' · '), work.notes],
+      () => openDetail('work', work.id)))
+    : [el('li', query ? '没有匹配的作品' : '暂无作品。可从右上角导入桌面备份。')]));
+}
+
+function related(host, keys) {
+  const targets = new Set(relations.flatMap(([first, second]) =>
+    keys.includes(first) ? [second] : keys.includes(second) ? [first] : []));
+  const actions = new Map();
+  for (const target of targets) {
+    const [type, id] = target.split(':');
+    const kind = type === 'work-note' ? 'work' : type;
+    const item = (kind === 'work' ? works : notes).find(row => row.id === id);
+    if (item && !keys.includes(kind + ':' + id)) {
+      actions.set(kind + ':' + id, action(label(item), () => openDetail(kind, id)));
+    }
+  }
+  host.replaceChildren(...(actions.size ? [el('h3', '关联条目'), ...actions.values()] : []));
+}
+
+function readWork(id) {
+  const work = works.find(item => item.id === id);
+  if (!work) throw new Error('作品已不存在');
+  activeId = id;
+  $('work-title').textContent = work.title;
+  const fields = [['分类', [work.type, work.status].filter(Boolean).join(' · ')],
+    ['体验记录', experienceText(work)], ['简介', work.synopsis], ['简评', work.notes],
+    ['时空标注', work.segments?.map(segment => [segment.start === undefined ? '年代未知' : describe(segment),
+      segment.place, segment.description].filter(Boolean).join(' · ')).join('\n')]];
+  $('work-info').replaceChildren(...fields.filter(([, value]) => value)
+    .flatMap(([field, value]) => [el('h3', field), el('p', value)]));
+  const { document } = work.hasNote ? call('workNote', { id }) : {};
+  $('work-note').innerHTML = document
+    ? '<h3>作品笔记</h3>' + renderPersonalDocument(document, name => '/api/works/' + encodeURIComponent(id) + '/assets/' + name)
+    : '';
+  related($('work-related'), ['work:' + id, 'work-note:' + id]);
+  view('work-reader');
+}
+
+function openDetail(kind, id) {
+  const previous = { screen, id: activeId, scroll: content.scrollTop };
+  positions.set(screen, content.scrollTop);
+  positions.delete(kind === 'work' ? 'work-reader' : 'reader');
+  if (kind === 'work') readWork(id);
+  else read(id);
+  history.push(previous);
+}
+
 function read(id) {
   current = call('get', { id });
+  activeId = id;
   $('read-title').textContent = label(current);
+  $('read-tags').textContent = tagNames(current.tagIds);
   $('body').innerHTML = renderPersonalDocument(current.document, name => assetPath(id) + '/' + name);
+  related($('knowledge-related'), ['knowledge:' + id]);
   view('reader');
+}
+
+function backDetail() {
+  const previous = history.pop();
+  if (!previous) { view(page); return; }
+  positions.set(previous.screen, previous.scroll);
+  if (previous.screen === 'work-reader') readWork(previous.id);
+  else if (previous.screen === 'reader' && notes.some(note => note.id === previous.id)) read(previous.id);
+  else view(Object.hasOwn(pages, previous.screen) ? previous.screen : page);
 }
 function tagRows() {
   const result = [];
@@ -97,6 +213,8 @@ function draftValue() {
   return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
 }
 function openDraft(note) {
+  positions.set(screen, content.scrollTop);
+  positions.delete('draft');
   current = note;
   const id = note.id;
   granted = new Map(Object.entries(note.assets ?? {}));
@@ -128,13 +246,14 @@ function openDraft(note) {
   baseline = JSON.stringify(draftValue());
 }
 function closeDraft() {
-  if (saving) return;
+  if (saving) return false;
   if ((editor.pending() || JSON.stringify(draftValue()) !== baseline) &&
-      !confirm('有未保存的内容。放弃修改？')) return;
+      !confirm('有未保存的内容。放弃修改？')) return false;
   editor.destroy();
   editor = undefined;
   if (current.revision) read(current.id);
   else view('catalog');
+  return true;
 }
 function hasBody(node) {
   return node.type === 'image' || Boolean(node.text?.trim()) || node.content?.some(hasBody);
@@ -142,17 +261,18 @@ function hasBody(node) {
 
 $('new').onclick = attempt(() => openDraft({ id: crypto.randomUUID(), revision: null }));
 $('search').oninput = renderList;
-$('body').onclick = event => {
+$('work-search').oninput = renderWorks;
+for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
   if (event.target.closest('a')) event.preventDefault();
 };
-$('back').onclick = attempt(() => { refresh(); view('catalog'); });
+$('back').onclick = $('work-back').onclick = attempt(backDetail);
 $('edit').onclick = attempt(() => openDraft(current));
 $('cancel').onclick = attempt(closeDraft);
 $('remove').onclick = attempt(() => {
   if (!confirm('删除这条知识？')) return;
   call('delete', { id: current.id, revision: current.revision });
   refresh();
-  view('catalog');
+  backDetail();
 });
 $('image').onchange = attempt(async () => {
   const files = [...$('image').files];
@@ -186,15 +306,61 @@ $('save').onclick = attempt(async () => {
   }
 });
 $('backup').onclick = attempt(() => call('backup'));
+$('import').onclick = attempt(() => {
+  $('library-menu').open = false;
+  call('import');
+});
+$('backup').addEventListener('click', () => { $('library-menu').open = false; });
+for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(() => {
+  if (screen === 'draft' && !closeDraft()) return;
+  if (Object.hasOwn(pages, screen)) positions.set(screen, content.scrollTop);
+  page = button.dataset.page;
+  history.length = 0;
+  view(page);
+});
 window.chronicleBack = () => {
-  if (screen === 'catalog') return false;
+  if ($('library-menu').open) { $('library-menu').open = false; return true; }
+  if (Object.hasOwn(pages, screen)) return false;
   try {
     if (screen === 'draft') closeDraft();
-    else { refresh(); view('catalog'); }
+    else backDetail();
   } catch (error) { report(error); }
   return true;
 };
 window.chronicleBackupResult = ok => {
   status.textContent = ok ? 'SQLite 备份已导出' : '备份失败，资料保持原样';
+};
+window.chronicleImportReady = async ready => {
+  if (!ready) {
+    status.textContent = '无法读取或校验快照。请选择桌面导出的 SQLite 备份。手机资料保持原样。';
+    return;
+  }
+  try {
+    status.textContent = '正在校验正文和图片授权…';
+    let after = '';
+    for (let count = 0; ; count++) {
+      const { done, id, document, assets } = call('importNext', { after });
+      if (done) break;
+      const { attachments } = validatePersonalDocument(document, name => Object.hasOwn(assets, name) ? assets[name] : undefined);
+      if (attachments.size !== Object.keys(assets).length) throw new Error('快照图片授权不一致');
+      after = id;
+      if (count % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (screen === 'draft') throw new Error('请先退出编辑，再导入备份');
+    if (!confirm('将桌面快照导入当前空库？手机更改不会写回电脑。')) {
+      call('importCancel');
+      status.textContent = '已取消导入';
+      return;
+    }
+    call('importCommit');
+    refresh();
+    history.length = 0;
+    page = 'works';
+    view(page);
+    status.textContent = '桌面快照已导入';
+  } catch (error) {
+    call('importCancel');
+    report(error);
+  }
 };
 try { refresh(); } catch (error) { report(error); }

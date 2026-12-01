@@ -4,22 +4,55 @@
   :root { color-scheme: dark; --bg:#151d19; --panel:#202a24; --ink:#e9f2ec; --line:#556b5e; --muted:#b4c8bd; --accent:#8fddba; --soft:#324b40 }
 }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif }
-main { margin:auto; max-width:54rem; padding:1rem }
+body { height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr) auto; overflow:hidden }
+main { width:100%; max-width:54rem; margin:0 auto; padding:0 1rem 1rem; overflow:auto; overscroll-behavior:contain }
 header,footer { display:flex; align-items:center; gap:.5rem }
 header h1 { margin:0 auto 0 0; font-size:1.5rem }
 footer { margin:.75rem 0; justify-content:end }
+.app-header { padding:.6rem 1rem; background:var(--panel); border-bottom:1px solid var(--line); z-index:3 }
+.app-header [hidden], .bottom-nav [hidden] { display:none }
+#library-menu { position:relative }
+#library-menu summary { min-width:44px; min-height:44px; display:grid; place-items:center; cursor:pointer; font-weight:700 }
+#library-menu > div { position:absolute; right:0; top:100%; background:var(--panel); border:1px solid var(--line); border-radius:.5rem; padding:.35rem; min-width:max-content }
+#library-menu button { display:block; width:100%; margin:.25rem 0 }
 button,input,select { font:inherit; color:inherit; padding:.55rem .7rem; border:1px solid var(--line); background:var(--panel); border-radius:.45rem }
 button { cursor:pointer; min-height:44px }
 #save,#new { background:var(--soft); border-color:var(--accent) }
 label { display:block; margin:.55rem 0 }
-label input:not([type=checkbox]),#search { display:block; width:100% }
-#notes { list-style:none; margin:.65rem 0; padding:0 }
-#notes button { display:block; width:100%; text-align:start; overflow-wrap:anywhere; margin-bottom:.4rem }
-#notes small { display:block; color:var(--muted) }
+label input:not([type=checkbox]),input[type=search] { display:block; width:100% }
+.catalog { list-style:none; margin:.65rem 0; padding:0 }
+.catalog button { display:block; width:100%; text-align:start; overflow-wrap:anywhere; margin-bottom:.4rem; font-weight:650 }
+.catalog small { display:block; color:var(--muted); font-weight:400 }
 #status { color:var(--muted); margin:.6rem 0; min-height:1.5rem }
+#status:empty { min-height:0 }
 #draft .tiptap { min-height:14rem }
 #editor { min-width:0; margin:.6rem 0 }
 .note-preview { overflow-wrap:anywhere; overflow-x:auto }
 .note-preview img { max-width:100%; height:auto }
 #draft details { margin-top:.5rem }
 #tags label { padding-inline-start:calc(var(--depth) * 1rem) }
+.bottom-nav { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:.25rem .5rem max(.25rem,env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel) }
+.bottom-nav button { border-color:transparent; font-size:.8rem; line-height:1.2; padding:.3rem .15rem }
+.bottom-nav span { display:block; font-size:1.3rem }
+.bottom-nav [aria-current=page] { background:var(--soft); color:var(--accent); font-weight:700 }
+#draft footer { position:sticky; bottom:0; background:var(--bg); z-index:2; padding:.35rem 0; margin-bottom:0 }
+#work-info p { white-space:pre-line }
+#work-title,#read-title { overflow-wrap:anywhere }
+#work-related button,#knowledge-related button { margin:.2rem }
+.timeline-tools { display:flex; gap:.4rem }
+#year-range { color:var(--muted); font-size:.9rem }
+#axis { touch-action:pan-y; overflow:hidden; user-select:none }
+.axis-ruler,.axis-band { position:relative; overflow:hidden }
+.axis-ruler { height:2.05rem; border-bottom:1px solid var(--line) }
+.axis-ruler span,.axis-ruler i { position:absolute; bottom:0; border-bottom:2px solid var(--line) }
+.axis-ruler span { transform:translateX(-50%); font-size:.72rem; white-space:nowrap; padding-bottom:.25rem }
+.axis-ruler i { height:.35rem; border-left:1px solid var(--line) }
+.axis-band { border-bottom:1px solid var(--line); --track:var(--accent) }
+.axis-band.knowledge { --track:#7962ab }
+.axis-band h3 { margin:0; color:var(--track); font-size:.8rem; padding:.2rem 0 }
+.axis-entry { display:block; width:100%; padding:.15rem .35rem; min-height:40px; text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:.8rem }
+.axis-entry small { display:block; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.axis-band .axis-entry,.axis-point,.axis-span,.axis-cluster { position:absolute }
+.axis-point,.axis-span { background:var(--track); height:5px; border-radius:4px }
+.axis-cluster { transform:translateX(-50%); color:var(--track); padding:.15rem .35rem; min-height:32px }
+#axis-group button,#unknown button { margin:.2rem 0 }

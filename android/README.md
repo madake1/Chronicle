@@ -1,6 +1,6 @@
-# Chronicle Android 10.0.0-alpha.1
+# Chronicle Android 10.0.0-alpha.2
 
-从桌面稳定标签 `v9.2.0` 分支开发。候选知识库可在 Android 15（API 35）及以上运行。推荐更新系统 WebView。支持知识增删改、标题与正文搜索、层级标签、Tiptap 富文本、系统图片选择和 SQLite 备份。个人资料仅写入应用私有 SQLite，程序无网络权限。作品、专题、个人／历史时空及同步留待后续。
+需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。知识库继续使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
 
 ## 构建
 
@@ -18,32 +18,35 @@ npm test
 
 ## 签名、版本和交付
 
-- 固定 applicationId `com.chronicle.knowledge`，版本 `10.0.0-alpha.1`，versionCode `1000001`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
+- 固定 applicationId `com.chronicle.knowledge`，版本 `10.0.0-alpha.2`，versionCode `1000002`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
 - 本首包使用专用 PKCS12 签名密钥。签名库保存在仓库外专用目录，口令使用 Windows 当前账号 DPAPI 封装。持续升级前由维护者备份签名库和可恢复口令到受控保管库。未来如上架应用商店，需要先确定继续使用兼容的应用签名证书或提供明确迁移方案。换签名会影响覆盖升级，保留 APK 和可读备份。
-- 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。仓库公开，测试 APK 留在本地。使用 USB 或获授权的私有渠道传给测试者，同时交付 SHA-256。
+- 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。按授权通过独立 GitHub 公开预发行标签交付签名 APK 与 SHA-256。仅发布应用 APK，测试库与原生测试包留在本地。
 - `android/build.ps1` 从环境变量读取口令并传给签名工具。私钥、口令、SDK 本机配置、合成库与 APK 产物不提交到 Git。
 
-## 手机验收步骤
+## 导入桌面资料和手机验收
 
-以下是实机待跑项目。使用仅含合成内容的候选应用。
+- 桌面 V9.2 请通过受支持的 SQLite 备份命令生成正式库快照。导入接受当前格式（库 schema 2、正文格式 2）的正式 SQLite 快照。活动库的主文件不能代替备份。
+- 手机右上角菜单选择「导入桌面备份」。快照先落入临时文件，校验通过后确认导入。手机库必须为空。已有知识、标签、作品、专题或其他资料时会拒绝，alpha.1 已保存资料在覆盖安装后继续可用。可在另一台设备或 Android 的另一个独立用户环境验收导入。手机编辑保留在本机。
+- 导入后可在同一菜单导出 SQLite 快照。使用桌面隔离目录执行恢复。强制结束应用前请保存，未提交草稿不会自动恢复。
 
-1. 核对 APK 文件和签名证书的 SHA-256。在 Android 15+ 安装候选。关闭 Wi-Fi 和移动数据，确保家中电脑和服务不可用。打开知识库应直接到达空列表，无登录、网络权限申请或历史地图资源。
-2. 新建中文条目，设置可选标题，用粗体／列表格式。建立顶级和子级标签，在条目中选中子级。通过「图片」从系统文件选择器插入 PNG 或 JPEG。保存后应出现排版和图片。按标题或正文检索。
-3. 编辑后按系统返回，先取消放弃并确认草稿仍在，再确认放弃且旧内容仍在。重新编辑并保存。应用设置中强制停止后重开，检查文字、标签和插图。删除另一条临时知识，核对列表和搜索。
-4. 点击「备份」，在文件选择器保存到本机下载目录，传出合成 SQLite 文件。将文件恢复到桌面 V9.2 源码 checkout 之外的空目录，复核格式、内容与附件哈希。
+以下为手机待验收步骤，请使用合成数据。生成兼容桌面 V9.2 的合成快照：
+
+```powershell
+node android/synthetic-snapshot.mjs "$env:TEMP/chronicle-alpha2-synthetic.sqlite"
+```
+
+1. Android 15+ 设备上用同签名 alpha.2 覆盖安装 alpha.1，保留应用和资料。检查旧知识、标签和图片，再选择导入，确认非空库拒绝且原记录仍可读。通过文件打开 APK 或运行 `adb install -r <APK>`。
+2. 在独立空库用系统文件选择器先选损坏文件，再选合成快照。损坏文件应被拒绝；有效快照导入前可取消。确认导入后关闭 Wi-Fi 和蜂窝数据，进入作品库、时间轴和知识库。核对长标题、作品笔记图片、知识标签和双向跳转。
+3. 竖屏在时间轴上左右拖动、缩放、展开同年聚合并点击卡片。核对公元前／后、跨纪元和年代未知。切换返回后检查列表筛选和位置。
+4. 打开知识详情后编辑，测试图片选择、键盘与保存按钮。尝试用底栏或系统返回离开未保存草稿，再保存并强制停止、重开，确认可读。
+5. 从菜单导出合成库备份。在电脑恢复到空目录，核对作品、笔记与附件、知识与标签以及专题引用。原生 instrumentation 待在连接测试机运行。
 
 ```powershell
 New-Item -ItemType Directory -Path ./isolated-android-restore
 node scripts/personal-library.mjs restore formal ./isolated-android-restore <合成快照绝对路径>
-```
-
-5. 有签名相同且 versionCode 更高的下一包时，用 `adb install -r <同签名更新APK>` 或手机直接覆盖安装。保持应用和资料不卸载、不清空，重新检查两条合成记录、层级标签和图片。无后续包时可先用同一候选 `adb install -r` 验证重装保留。
-6. 有测试机连接时可运行原生事务、附件授权、快照及重开检查。测试报告只记录结果和环境。
-
-```powershell
 adb install -r <候选APK>
 adb install -r <Instrumentation APK>
 adb shell am instrument -w com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
 ```
 
-强制结束应用前应先保存。进程被杀死时未提交草稿不会自动恢复。备份可在桌面隔离库校验恢复，首版手机仅提供导出 SQLite 快照。
+本轮范围包括只读作品库、横向个人时间轴和可编辑知识库。地图、历史时空、同步、作品编辑和专题视图留待后续。

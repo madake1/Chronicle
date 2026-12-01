@@ -4,22 +4,45 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
-  <title>Chronicle 知识库</title>
+  <title>Chronicle</title>
   <link rel="stylesheet" href="notes.css">
   <link rel="stylesheet" href="mobile.css">
   <script type="module" src="mobile.mjs"></script>
 </head>
 <body>
-  <main>
-    <header><h1>知识库</h1><button id="backup">备份</button><button id="new">新建</button></header>
+  <header class="app-header"><h1 id="page-title">作品库</h1>
+    <button id="new" hidden>＋ 新建</button>
+    <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
+      <div><button id="backup">导出备份</button><button id="import">导入桌面备份</button></div>
+    </details>
+  </header>
+  <main id="content">
     <p id="status" role="status"></p>
-    <section id="catalog">
+    <section id="works">
+      <input id="work-search" type="search" placeholder="搜索作品" aria-label="搜索作品">
+      <ul class="catalog" id="work-list"></ul>
+    </section>
+    <section id="work-reader" hidden>
+      <button id="work-back">返回</button><h2 id="work-title"></h2><div id="work-info"></div>
+      <article id="work-note" class="note-preview"></article><div id="work-related"></div>
+    </section>
+    <section id="timeline" hidden>
+      <div class="timeline-tools">
+        <button id="zoom-in" aria-label="放大时间轴">＋</button><button id="zoom-out" aria-label="缩小时间轴">−</button>
+        <button id="zoom-fit">全部年代</button>
+      </div>
+      <p id="year-range"></p>
+      <div id="axis" tabindex="0" aria-label="横向时间轴，可左右拖动或使用方向键"></div>
+      <div id="axis-group"></div><div id="unknown"></div>
+    </section>
+    <section id="catalog" hidden>
       <input id="search" type="search" placeholder="搜索标题或正文" aria-label="搜索标题或正文">
-      <ul id="notes"></ul>
+      <ul class="catalog" id="notes"></ul>
     </section>
     <section id="reader" hidden>
-      <h2 id="read-title"></h2><article class="note-preview" id="body"></article>
-      <footer><button id="back">返回</button><button id="edit">编辑</button><button id="remove">删除</button></footer>
+      <button id="back">返回</button><h2 id="read-title"></h2>
+      <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
+      <footer><button id="remove">删除</button><button id="edit">编辑</button></footer>
     </section>
     <section id="draft" hidden>
       <label>标题（可选）<input id="title" maxlength="180"></label>
@@ -32,5 +55,10 @@
       <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
     </section>
   </main>
+  <nav class="bottom-nav" aria-label="主要页面">
+    <button data-page="works" aria-current="page"><span aria-hidden="true">▤</span>作品库</button>
+    <button data-page="timeline"><span aria-hidden="true">◷</span>时间轴</button>
+    <button data-page="catalog"><span aria-hidden="true">▧</span>知识库</button>
+  </nav>
 </body>
 </html>

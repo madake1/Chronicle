@@ -68,7 +68,7 @@ final class Library extends SQLiteOpenHelper {
         verify(db);
     }
 
-    private static void verify(SQLiteDatabase db) {
+    static void verify(SQLiteDatabase db) {
         if (DatabaseUtils.longForQuery(db, "PRAGMA application_id", null) != APP_ID ||
                 !"formal".equals(scalar(db, "SELECT mode FROM library WHERE singleton = 1"))) {
             throw new IllegalStateException("资料库格式或模式不匹配");
@@ -85,7 +85,7 @@ final class Library extends SQLiteOpenHelper {
         }
     }
 
-    private static String scalar(SQLiteDatabase db, String sql, String... args) {
+    static String scalar(SQLiteDatabase db, String sql, String... args) {
         try (Cursor cursor = db.rawQuery(sql, args)) {
             return cursor.moveToFirst() ? cursor.getString(0) : null;
         }
@@ -100,11 +100,11 @@ final class Library extends SQLiteOpenHelper {
     }
 
     private static String owner(String id) throws UserError {
-        require(id.matches(ID), "无效的知识 ID");
+        require(id.matches("[a-zA-Z0-9_-]{1,100}"), "无效的知识 ID");
         return "knowledge:" + id;
     }
 
-    private static String hex(byte[] bytes) {
+    static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder(bytes.length * 2);
         for (byte value : bytes) {
             out.append(Character.forDigit((value & 0xff) >>> 4, 16));
@@ -165,7 +165,30 @@ final class Library extends SQLiteOpenHelper {
                     .put("parentId", cursor.isNull(1) ? JSONObject.NULL : cursor.getString(1))
                     .put("name", cursor.getString(2)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags);
+        Map<String, JSONArray> selections = new LinkedHashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT knowledge_id, tag_id FROM knowledge_tags ORDER BY position", null)) {
+            while (cursor.moveToNext()) selections.computeIfAbsent(cursor.getString(0), ignored -> new JSONArray()).put(cursor.getString(1));
+        }
+        for (int index = 0; index < notes.length(); index++) {
+            JSONObject note = notes.getJSONObject(index);
+            note.put("tagIds", selections.getOrDefault(note.getString("id"), new JSONArray()));
+        }
+        JSONArray works = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT works.id, metadata, documents.id FROM works LEFT JOIN documents " +
+                "ON documents.work_id = works.id ORDER BY works.position", null)) {
+            while (cursor.moveToNext()) works.put(new JSONObject(cursor.getString(1))
+                    .put("id", cursor.getString(0)).put("hasNote", !cursor.isNull(2)));
+        }
+        JSONArray relations = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
+            while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
+        }
+        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations);
+    }
+
+    JSONObject workNote(String id) throws Exception {
+        String body = scalar(getReadableDatabase(), "SELECT body FROM documents WHERE work_id = ?", id);
+        return new JSONObject().put("document", body == null ? JSONObject.NULL : new JSONObject(body));
     }
 
     JSONObject get(String id) throws Exception {
@@ -330,7 +353,14 @@ final class Library extends SQLiteOpenHelper {
     record Image(String mime, byte[] bytes) {}
 
     Image image(String id, String name) throws Exception {
-        String key = owner(id);
+        return imageForOwner(owner(id), name);
+    }
+
+    Image workImage(String id, String name) throws Exception {
+        return imageForOwner("work-note:" + id, name);
+    }
+
+    private Image imageForOwner(String key, String name) throws Exception {
         require(name.matches(IMAGE_NAME), "无效的图片名称");
         SQLiteDatabase db = getReadableDatabase();
         try (Cursor cursor = db.rawQuery("SELECT id, mime, length(bytes) FROM images " +
@@ -366,5 +396,26 @@ final class Library extends SQLiteOpenHelper {
                 throw new IllegalStateException("备份完整性检查失败");
             }
         }
+    }
+
+    void requireEmpty() throws UserError {
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor tables = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' " +
+                "AND name NOT IN ('library','android_metadata') AND name NOT GLOB 'sqlite_*'", null)) {
+            while (tables.moveToNext()) {
+                String table = tables.getString(0).replace("\"", "\"\"");
+                require(scalar(db, "SELECT 1 FROM \"" + table + "\" LIMIT 1") == null,
+                        "手机资料库已有内容，无法导入。现有资料已保留。");
+            }
+        }
+    }
+
+    void closeForImport() throws Exception {
+        requireEmpty();
+        try (Cursor cursor = getWritableDatabase().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
+            require(cursor.moveToFirst() && cursor.getInt(0) == 0 && cursor.getInt(1) == cursor.getInt(2),
+                    "资料库正在使用，请稍后重试");
+        }
+        close();
     }
 }

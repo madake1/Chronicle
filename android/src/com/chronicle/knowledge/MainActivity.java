@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
-import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
@@ -17,10 +16,12 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -33,11 +34,15 @@ public final class MainActivity extends Activity {
     private static final String HOME = "https://" + HOST + "/index.html";
     private static final int PICK_IMAGE = 1;
     private static final int SAVE_BACKUP = 2;
+    private static final int OPEN_BACKUP = 3;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private static final Object DATA_LOCK = new Object();
     private Library library;
     private WebView web;
     private ValueCallback<Uri[]> imagePicker;
     private boolean backingUp;
+    private boolean importing;
+    private SnapshotImport pendingImport;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -49,7 +54,9 @@ public final class MainActivity extends Activity {
             return;
         }
         web = new WebView(this);
-        web.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+        FrameLayout viewport = new FrameLayout(this);
+        viewport.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        viewport.setOnApplyWindowInsetsListener((view, windowInsets) -> {
             Insets bars = windowInsets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets keyboard = windowInsets.getInsets(WindowInsets.Type.ime());
             view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
@@ -96,7 +103,7 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "Chronicle");
-        setContentView(web);
+        setContentView(viewport);
         web.loadUrl(HOME);
     }
 
@@ -106,23 +113,29 @@ public final class MainActivity extends Activity {
                 !HOST.equals(uri.getEncodedAuthority())) return missing();
         String path = uri.getPath();
         if (path == null) return missing();
-        try {
-            switch (path) {
-                case "/index.html": return asset("index.html", "text/html");
-                case "/mobile.mjs": return asset("mobile.mjs", "text/javascript");
-                case "/mobile.css": return asset("mobile.css", "text/css");
-                case "/notes.css": return asset("notes.css", "text/css");
-                default:
-                    String[] parts = path.split("/");
-                    if (parts.length == 6 && "api".equals(parts[1]) && "knowledge".equals(parts[2]) && "assets".equals(parts[4])) {
-                        Library.Image image = library.image(parts[3], parts[5]);
-                        if (image != null) return new WebResourceResponse(image.mime(), null, 200, "OK",
-                                Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff"),
-                                new ByteArrayInputStream(image.bytes()));
-                    }
+        synchronized (DATA_LOCK) {
+            try {
+                switch (path) {
+                    case "/index.html": return asset("index.html", "text/html");
+                    case "/mobile.mjs": return asset("mobile.mjs", "text/javascript");
+                    case "/mobile.css": return asset("mobile.css", "text/css");
+                    case "/notes.css": return asset("notes.css", "text/css");
+                    default:
+                        String[] parts = path.split("/");
+                        if (parts.length == 6 && "api".equals(parts[1]) && "assets".equals(parts[4])) {
+                            Library.Image image = switch (parts[2]) {
+                                case "knowledge" -> library.image(parts[3], parts[5]);
+                                case "works" -> library.workImage(parts[3], parts[5]);
+                                default -> null;
+                            };
+                            if (image != null) return new WebResourceResponse(image.mime(), null, 200, "OK",
+                                    Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff"),
+                                    new ByteArrayInputStream(image.bytes()));
+                        }
+                }
+            } catch (Exception ignored) {
+                return missing();
             }
-        } catch (Exception ignored) {
-            return missing();
         }
         return missing();
     }
@@ -138,33 +151,118 @@ public final class MainActivity extends Activity {
 
     private final class Bridge {
         @JavascriptInterface public String request(String operation, String payload) {
-            try {
-                JSONObject input = new JSONObject(payload);
-                JSONObject value = switch (operation) {
-                    case "list" -> library.list();
-                    case "get" -> library.get(input.getString("id"));
-                    case "tag" -> library.tag(input);
-                    case "upload" -> library.upload(input);
-                    case "discard" -> library.discard(input);
-                    case "save" -> library.save(input);
-                    case "delete" -> library.wipe(input);
-                    case "backup" -> {
-                        runOnUiThread(MainActivity.this::chooseBackup);
-                        yield new JSONObject();
-                    }
-                    default -> throw new Library.UserError("无法识别的操作");
-                };
-                return new JSONObject().put("ok", true).put("value", value).toString();
-            } catch (Library.UserError error) {
-                return "{\"ok\":false,\"error\":" + JSONObject.quote(error.getMessage()) + "}";
-            } catch (Exception error) {
-                return "{\"ok\":false,\"error\":\"无法读取或保存本地资料，请重试\"}";
+            synchronized (DATA_LOCK) {
+                try {
+                    JSONObject input = new JSONObject(payload);
+                    JSONObject value = switch (operation) {
+                        case "list" -> library.list();
+                        case "get" -> library.get(input.getString("id"));
+                        case "workNote" -> library.workNote(input.getString("id"));
+                        case "import" -> {
+                            library.requireEmpty();
+                            runOnUiThread(MainActivity.this::chooseImport);
+                            yield new JSONObject();
+                        }
+                        case "importNext" -> pendingImport.next(input.getString("after"));
+                        case "importCommit" -> {
+                            commitImport();
+                            yield new JSONObject();
+                        }
+                        case "importCancel" -> {
+                            discardImport();
+                            yield new JSONObject();
+                        }
+                        case "tag" -> library.tag(input);
+                        case "upload" -> library.upload(input);
+                        case "discard" -> library.discard(input);
+                        case "save" -> library.save(input);
+                        case "delete" -> library.wipe(input);
+                        case "backup" -> {
+                            runOnUiThread(MainActivity.this::chooseBackup);
+                            yield new JSONObject();
+                        }
+                        default -> throw new Library.UserError("无法识别的操作");
+                    };
+                    return new JSONObject().put("ok", true).put("value", value).toString();
+                } catch (Library.UserError error) {
+                    return "{\"ok\":false,\"error\":" + JSONObject.quote(error.getMessage()) + "}";
+                } catch (Exception error) {
+                    return "{\"ok\":false,\"error\":\"无法读取或保存本地资料，请重试\"}";
+                }
             }
         }
     }
 
+    private void chooseImport() {
+        if (importing || backingUp) return;
+        importing = true;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(picker, OPEN_BACKUP);
+        } catch (RuntimeException error) {
+            importResult(false);
+        }
+    }
+
+    private void stageImport(Uri uri) {
+        File temp = null;
+        boolean ready = false;
+        try {
+            int version;
+            Map<String, String> structure;
+            synchronized (DATA_LOCK) {
+                library.requireEmpty();
+                version = library.getReadableDatabase().getVersion();
+                structure = SnapshotImport.structure(library.getReadableDatabase());
+            }
+            File directory = getDatabasePath("chronicle.sqlite").getParentFile();
+            temp = File.createTempFile("chronicle-import-", ".sqlite", directory);
+            try (InputStream input = getContentResolver().openInputStream(uri);
+                    FileOutputStream output = new FileOutputStream(temp)) {
+                if (input == null) throw new IllegalStateException("无法读取快照");
+                input.transferTo(output);
+                output.getFD().sync();
+            }
+            SnapshotImport snapshot = new SnapshotImport(temp, version, structure);
+            synchronized (DATA_LOCK) { pendingImport = snapshot; }
+            ready = true;
+        } catch (Exception ignored) {
+            if (temp != null) SnapshotImport.discard(temp);
+        }
+        boolean validated = ready;
+        runOnUiThread(() -> importResult(validated));
+    }
+
+    private void importResult(boolean ready) {
+        if (!ready) importing = false;
+        if (!isDestroyed()) web.evaluateJavascript("window.chronicleImportReady?.(" + ready + ")", null);
+    }
+
+    private void discardImport() {
+        if (pendingImport != null) {
+            pendingImport.close();
+            SnapshotImport.discard(pendingImport.file);
+            pendingImport = null;
+        }
+        runOnUiThread(() -> importing = false);
+    }
+
+    private void commitImport() throws Exception {
+        if (pendingImport == null) throw new Library.UserError("快照已失效");
+        File imported = pendingImport.file;
+        File target = getDatabasePath("chronicle.sqlite");
+        try {
+            pendingImport.close();
+            pendingImport = null;
+            SnapshotImport.install(library, imported, target);
+        } finally {
+            discardImport();
+            SnapshotImport.discard(imported);
+        }
+    }
+
     private void chooseBackup() {
-        if (backingUp) return;
+        if (backingUp || importing) return;
         backingUp = true;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/vnd.sqlite3").putExtra(Intent.EXTRA_TITLE, "chronicle-backup.sqlite");
@@ -191,6 +289,13 @@ public final class MainActivity extends Activity {
                 io.execute(() -> backup(output));
             }
         }
+        if (request == OPEN_BACKUP) {
+            if (uri == null) importing = false;
+            else {
+                Uri input = uri;
+                io.execute(() -> stageImport(input));
+            }
+        }
     }
 
     private void backup(Uri uri) {
@@ -198,7 +303,7 @@ public final class MainActivity extends Activity {
         File temp = null;
         try {
             temp = File.createTempFile("chronicle-snapshot-", ".sqlite", getCacheDir());
-            library.snapshot(temp);
+            synchronized (DATA_LOCK) { library.snapshot(temp); }
             try (InputStream input = Files.newInputStream(temp.toPath());
                     OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                 if (output == null) throw new IllegalStateException("无法写入目标");
@@ -232,7 +337,12 @@ public final class MainActivity extends Activity {
             web.removeJavascriptInterface("Chronicle");
             web.destroy();
         }
-        if (library != null) io.execute(library::close);
+        if (library != null) io.execute(() -> {
+            synchronized (DATA_LOCK) {
+                discardImport();
+                library.close();
+            }
+        });
         io.shutdown();
     }
 }

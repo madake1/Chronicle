@@ -47,6 +47,7 @@ public final class LibraryCheck extends Instrumentation {
         JSONObject update;
         String revision;
         String name;
+        String targetName = database + ".import-target";
         try (Library library = Library.open(context, database)) {
             String parent = library.tag(new JSONObject().put("name", "合成一级").put("parentId", JSONObject.NULL)).getString("id");
             String child = library.tag(new JSONObject().put("name", "合成二级").put("parentId", parent)).getString("id");
@@ -74,12 +75,33 @@ public final class LibraryCheck extends Instrumentation {
             check(library.get(id).getString("revision").equals(revision), "failed write rolled back");
             check(library.image(id, name) != null, "committed image is readable");
             check(library.list().getJSONArray("notes").getJSONObject(0).getString("text").equals("移动端合成正文"), "search text");
-            File file = File.createTempFile("chronicle-test-", ".sqlite", context.getCacheDir());
+            File file = File.createTempFile("chronicle-test-", ".sqlite", context.getDatabasePath(database).getParentFile());
             try {
                 library.snapshot(file);
                 check(file.length() > 0, "committed snapshot");
+                int version = library.getReadableDatabase().getVersion();
+                var structure = SnapshotImport.structure(library.getReadableDatabase());
+                try (SnapshotImport pending = new SnapshotImport(file, version, structure)) {
+                    check(pending.next("").getString("id").equals("knowledge:" + id), "snapshot document");
+                    check(pending.next("knowledge:" + id).getBoolean("done"), "snapshot cursor completion");
+                }
+                try {
+                    SnapshotImport.install(library, file, context.getDatabasePath(database));
+                    throw new AssertionError("nonempty database overwritten");
+                } catch (Library.UserError expected) {}
+                try (Library target = Library.open(context, targetName)) {
+                    SnapshotImport.install(target, file, context.getDatabasePath(targetName));
+                    check(target.get(id).getString("revision").equals(revision), "empty import preserves revision");
+                    check(target.image(id, name) != null, "empty import preserves image");
+                }
+                java.nio.file.Files.writeString(file.toPath(), "corrupt");
+                try {
+                    new SnapshotImport(file, version, structure).close();
+                    throw new AssertionError("corrupt import accepted");
+                } catch (android.database.sqlite.SQLiteException expected) {}
             } finally {
-                if (!file.delete()) throw new AssertionError("temporary snapshot cleanup");
+                SnapshotImport.discard(file);
+                context.deleteDatabase(targetName);
             }
         }
         try (Library reopened = Library.open(context, database)) {

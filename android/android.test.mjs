@@ -10,6 +10,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { openLibrary } from '../personal-library.mjs';
 import { validatePersonalLibrary, restorePersonalBackup } from '../personal-maintenance.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../personal-document-schema.mjs';
+import { personalStore } from '../personal-store.mjs';
+import { layoutTimeline } from '../public/timeline-layout.mjs';
+import { formatYear } from '../public/chronology.mjs';
+import { mobileTimelineRows } from './web/timeline.mjs';
+import { generateSnapshot } from './synthetic-snapshot.mjs';
 
 const execute = promisify(execFile);
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
@@ -74,4 +79,35 @@ test('Android web assets and migrated SQLite fixture round-trip through desktop 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('desktop backup supplies real Android work, knowledge and dense timeline projections', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chronicle-alpha2-projection-'));
+  try {
+    assert.deepEqual(mobileTimelineRows([], [], []), []);
+    const snapshot = join(root, 'desktop.sqlite');
+    const ids = await generateSnapshot(snapshot);
+    const restored = join(root, 'mobile');
+    await mkdir(restored);
+    await restorePersonalBackup({ data: restored, mode: 'formal', source: snapshot });
+    const db = await openLibrary(join(restored, 'chronicle.sqlite'), { mode: 'formal' });
+    try {
+      const store = personalStore(db);
+      const works = store.readWorks();
+      const { notes, tags, relations } = store.readKnowledge();
+      assert.equal(works[0].hasNote, true);
+      assert.equal(notes[0].tagIds[0], ids.child);
+      assert.equal(relations[0][1], 'work:' + ids.work);
+      assert.equal(store.readTopics()[0].articles[0].blocks[0].knowledgeId, ids.note);
+      assert.equal(db.prepare('SELECT value FROM synthetic_extension').get().value, 'preserve');
+      const rows = mobileTimelineRows(works, notes, tags);
+      const span = rows.find(item => item.key.endsWith(':cross-era'));
+      assert.deepEqual([formatYear(span.start), formatYear(span.end)], ['公元前 3 年', '2 年']);
+      assert.equal(rows.filter(item => item.start === undefined).length, 1);
+      const layout = layoutTimeline(rows, [-5, 5], 340);
+      assert.ok(layout.clusters.some(cluster => cluster.side === 'work'));
+      assert.ok(layout.items.some(item => item.side === 'knowledge'));
+      assert.equal(layout.items.length + layout.clusters.flatMap(cluster => cluster.rows).length, rows.length - 1);
+    } finally { db.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
