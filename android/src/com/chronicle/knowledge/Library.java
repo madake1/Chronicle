@@ -31,6 +31,36 @@ final class Library extends SQLiteOpenHelper {
     private static final long DAY = 86_400_000;
     private static final SecureRandom RANDOM = new SecureRandom();
     private final JSONArray migrations;
+    private SQLiteDatabase replica;
+    private File replicaFile;
+
+    static Library openReplica(Context context, String name) throws Exception {
+        Library reader = open(context, name);
+        reader.replicaFile = context.getDatabasePath(name);
+        try { verify(reader.getReadableDatabase()); }
+        catch (Exception error) { reader.close(); throw error; }
+        return reader;
+    }
+
+    @Override public synchronized SQLiteDatabase getReadableDatabase() {
+        if (replicaFile == null) return super.getReadableDatabase();
+        if (replica == null) replica = SQLiteDatabase.openDatabase(replicaFile.getAbsolutePath(), null,
+                SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, ignored -> {});
+        return replica;
+    }
+
+    @Override public synchronized SQLiteDatabase getWritableDatabase() {
+        if (replicaFile != null) throw new IllegalStateException("同步副本只读");
+        return super.getWritableDatabase();
+    }
+
+    @Override public synchronized void close() {
+        if (replica != null) {
+            replica.close();
+            replica = null;
+        }
+        super.close();
+    }
 
     static Library open(Context context) throws Exception {
         return open(context, "chronicle.sqlite");
@@ -412,6 +442,10 @@ final class Library extends SQLiteOpenHelper {
 
     void closeForImport() throws Exception {
         requireEmpty();
+        checkpointAndClose();
+    }
+
+    void checkpointAndClose() throws Exception {
         try (Cursor cursor = getWritableDatabase().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
             require(cursor.moveToFirst() && cursor.getInt(0) == 0 && cursor.getInt(1) == cursor.getInt(2),
                     "资料库正在使用，请稍后重试");

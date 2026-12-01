@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.chronicle.knowledge">
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Chronicle" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:usesCleartextTraffic="false" android:enableOnBackInvokedCallback="false"
         android:icon="@android:drawable/ic_menu_agenda">

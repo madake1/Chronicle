@@ -1,6 +1,8 @@
-# Chronicle Android 10.0.0-alpha.2
+# Chronicle Android 10.0.0-alpha.3
 
 需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。知识库继续使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
+
+alpha.3 增加家庭网络手动配对和只读下载。独立旧库仍可编辑与导出；首次同步拒绝非空旧库。[LAN 启停、同步与实机步骤](../docs/LAN_SYNC.md)
 
 ## 构建
 
@@ -18,9 +20,9 @@ npm test
 
 ## 签名、版本和交付
 
-- 固定 applicationId `com.chronicle.knowledge`，版本 `10.0.0-alpha.2`，versionCode `1000002`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
+- 固定 applicationId `com.chronicle.knowledge`，版本 `10.0.0-alpha.3`，versionCode `1000003`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
 - 本首包使用专用 PKCS12 签名密钥。签名库保存在仓库外专用目录，口令使用 Windows 当前账号 DPAPI 封装。持续升级前由维护者备份签名库和可恢复口令到受控保管库。未来如上架应用商店，需要先确定继续使用兼容的应用签名证书或提供明确迁移方案。换签名会影响覆盖升级，保留 APK 和可读备份。
-- 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。按授权通过独立 GitHub 公开预发行标签交付签名 APK 与 SHA-256。仅发布应用 APK，测试库与原生测试包留在本地。
+- 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。alpha.3 候选先留在本地，公开发布另经授权。
 - `android/build.ps1` 从环境变量读取口令并传给签名工具。私钥、口令、SDK 本机配置、合成库与 APK 产物不提交到 Git。
 
 ## 导入桌面资料和手机验收
@@ -35,7 +37,7 @@ npm test
 node android/synthetic-snapshot.mjs "$env:TEMP/chronicle-alpha2-synthetic.sqlite"
 ```
 
-1. Android 15+ 设备上用同签名 alpha.2 覆盖安装 alpha.1，保留应用和资料。检查旧知识、标签和图片，再选择导入，确认非空库拒绝且原记录仍可读。通过文件打开 APK 或运行 `adb install -r <APK>`。
+1. Android 15+ 设备上用同签名 alpha.3 覆盖安装 alpha.2，保留应用和资料。检查旧知识、标签和图片，再选择导入，确认非空库拒绝且原记录仍可读。通过文件打开 APK 或运行 `adb install -r <APK>`。
 2. 在独立空库用系统文件选择器先选损坏文件，再选合成快照。损坏文件应被拒绝；有效快照导入前可取消。确认导入后关闭 Wi-Fi 和蜂窝数据，进入作品库、时间轴和知识库。核对长标题、作品笔记图片、知识标签和双向跳转。
 3. 竖屏在时间轴上左右拖动、缩放、展开同年聚合并点击卡片。核对公元前／后、跨纪元和年代未知。切换返回后检查列表筛选和位置。
 4. 打开知识详情后编辑，测试图片选择、键盘与保存按钮。尝试用底栏或系统返回离开未保存草稿，再保存并强制停止、重开，确认可读。

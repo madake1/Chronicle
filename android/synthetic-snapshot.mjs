@@ -13,7 +13,7 @@ const text = (value, image) => ({ type: 'doc', content: [{ type: 'paragraph', co
   ...(image ? [{ type: 'image', attrs: { attachmentId: image.attachmentId, name: image.name, src: null } }] : []),
 ] }] });
 
-export async function generateSnapshot(destination) {
+export async function generateSnapshot(destination, { extensions = true } = {}) {
   const source = await mkdtemp(join(tmpdir(), 'chronicle-alpha2-desktop-'));
   try {
     const db = await openLibrary(join(source, 'chronicle.sqlite'), { mode: 'formal', initialize: true });
@@ -39,7 +39,7 @@ export async function generateSnapshot(destination) {
       store.writeTopics([{ id: topic, title: '合成专题', overviewDocument: text('合成专题简介'), workIds: [work],
         articles: [{ id: randomUUID(), title: '合成文章',
           blocks: [{ id: randomUUID(), type: 'knowledge', knowledgeId: note, hint: '合成知识' }] }] }], topic);
-      db.exec("CREATE TABLE synthetic_extension (value TEXT NOT NULL); INSERT INTO synthetic_extension VALUES ('preserve')");
+      if (extensions) db.exec("CREATE TABLE synthetic_extension (value TEXT NOT NULL); INSERT INTO synthetic_extension VALUES ('preserve')");
       await savePersonalBackup({ data: source, mode: 'formal', destination });
     } finally { db.close(); }
     return { work, note, topic, child };
@@ -47,8 +47,10 @@ export async function generateSnapshot(destination) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  if (process.argv.length !== 3) throw new Error('用法：node android/synthetic-snapshot.mjs <新快照路径>');
-  const target = resolve(process.argv[2]);
-  await generateSnapshot(target);
+  const args = process.argv.slice(2);
+  const lan = args[0] === '--lan';
+  if (lan) args.shift();
+  if (args.length !== 1) throw new Error('用法：node android/synthetic-snapshot.mjs [--lan] <新快照路径>');
+  await generateSnapshot(resolve(args[0]), { extensions: !lan });
   process.stdout.write('合成快照已生成\n');
 }

@@ -22,6 +22,8 @@ let screen = 'works';
 let page = 'works';
 let activeId;
 let saving = false;
+let syncBusy = false;
+let syncState = {};
 
 function call(operation, value = {}) {
   const response = JSON.parse(Chronicle.request(operation, JSON.stringify(value)));
@@ -30,11 +32,12 @@ function call(operation, value = {}) {
 }
 function view(name) {
   screen = name;
-  for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft']) $(section).hidden = section !== name;
-  $('new').hidden = name !== 'catalog';
+  for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
+  $('new').hidden = name !== 'catalog' || syncState.readonly;
+  $('edit').hidden = $('remove').hidden = $('import').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
-  $('page-title').textContent = name === 'draft' ? '编辑知识' : pages[page];
+  $('page-title').textContent = name === 'draft' ? '编辑知识' : name === 'sync' ? '连接' : pages[page];
   for (const button of document.querySelectorAll('[data-page]')) {
     if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -213,6 +216,7 @@ function draftValue() {
   return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
 }
 function openDraft(note) {
+  if (syncBusy || syncState.readonly) throw new Error('同步模式下资料只读');
   positions.set(screen, content.scrollTop);
   positions.delete('draft');
   current = note;
@@ -312,6 +316,7 @@ $('import').onclick = attempt(() => {
 });
 $('backup').addEventListener('click', () => { $('library-menu').open = false; });
 for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(() => {
+  if (syncBusy) return;
   if (screen === 'draft' && !closeDraft()) return;
   if (Object.hasOwn(pages, screen)) positions.set(screen, content.scrollTop);
   page = button.dataset.page;
@@ -319,6 +324,10 @@ for (const button of document.querySelectorAll('[data-page]')) button.onclick = 
   view(page);
 });
 window.chronicleBack = () => {
+  if (screen === 'sync') {
+    if (!syncBusy) view(page);
+    return true;
+  }
   if ($('library-menu').open) { $('library-menu').open = false; return true; }
   if (Object.hasOwn(pages, screen)) return false;
   try {
@@ -330,6 +339,70 @@ window.chronicleBack = () => {
 window.chronicleBackupResult = ok => {
   status.textContent = ok ? 'SQLite 备份已导出' : '备份失败，资料保持原样';
 };
+function refreshSync() {
+  syncState = call('syncStatus');
+  $('replica-mode').hidden = !syncState.readonly;
+  $('sync-info').textContent = (syncState.readonly ? '当前为只读同步副本。' : '当前为独立本地库。') +
+    (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
+    (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。请求体 ' +
+      syncState.upload + ' 字节，响应体 ' + syncState.download + ' 字节，耗时 ' + syncState.milliseconds + ' 毫秒。' : '');
+  $('sync-pair').disabled = $('sync-back').disabled = syncBusy;
+  $('sync-now').disabled = syncBusy || !syncState.paired;
+}
+$('sync-open').onclick = attempt(() => {
+  positions.set(screen, content.scrollTop);
+  refreshSync();
+  view('sync');
+});
+$('sync-back').onclick = attempt(() => { if (!syncBusy) view(page); });
+function beginSync(operation, payload) {
+  if (editor || screen !== 'sync' || syncBusy) throw new Error('请先处理未保存草稿');
+  call(operation, payload);
+  syncBusy = true;
+  refreshSync();
+  status.textContent = '正在连接电脑…';
+}
+$('sync-pair').onclick = attempt(() => {
+  beginSync('syncPair', { address: $('sync-address').value, port: Number($('sync-port').value),
+    pin: $('sync-pin').value, code: $('sync-code').value });
+  $('sync-code').value = $('sync-pin').value = '';
+});
+$('sync-now').onclick = attempt(() => beginSync('syncStart'));
+window.chronicleSyncError = message => {
+  syncBusy = false;
+  refreshSync();
+  status.textContent = message;
+};
+window.chronicleSyncProgress = message => { status.textContent = message; };
+window.chronicleSyncResult = async result => {
+  try {
+    if (result === 'ready') {
+      if (editor) throw new Error('有未保存草稿，无法替换资料');
+      await validateStaged('syncNext');
+      call('syncCommit');
+      refresh();
+      history.length = 0;
+    }
+    syncBusy = false;
+    refreshSync();
+    status.textContent = { paired: '配对成功', unchanged: '没有变化，保留当前副本', ready: '已更新只读副本' }[result];
+  } catch (error) {
+    call('syncCancel');
+    window.chronicleSyncError(error.message);
+  }
+};
+
+async function validateStaged(operation) {
+  let after = '';
+  for (let count = 0; ; count++) {
+    const { done, id, document, assets } = call(operation, { after });
+    if (done) break;
+    const { attachments } = validatePersonalDocument(document, name => Object.hasOwn(assets, name) ? assets[name] : undefined);
+    if (attachments.size !== Object.keys(assets).length) throw new Error('快照图片授权不一致');
+    after = id;
+    if (count % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
 window.chronicleImportReady = async ready => {
   if (!ready) {
     status.textContent = '无法读取或校验快照。请选择桌面导出的 SQLite 备份。手机资料保持原样。';
@@ -337,15 +410,7 @@ window.chronicleImportReady = async ready => {
   }
   try {
     status.textContent = '正在校验正文和图片授权…';
-    let after = '';
-    for (let count = 0; ; count++) {
-      const { done, id, document, assets } = call('importNext', { after });
-      if (done) break;
-      const { attachments } = validatePersonalDocument(document, name => Object.hasOwn(assets, name) ? assets[name] : undefined);
-      if (attachments.size !== Object.keys(assets).length) throw new Error('快照图片授权不一致');
-      after = id;
-      if (count % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
-    }
+    await validateStaged('importNext');
     if (screen === 'draft') throw new Error('请先退出编辑，再导入备份');
     if (!confirm('将桌面快照导入当前空库？手机更改不会写回电脑。')) {
       call('importCancel');
@@ -363,4 +428,4 @@ window.chronicleImportReady = async ready => {
     report(error);
   }
 };
-try { refresh(); } catch (error) { report(error); }
+try { refreshSync(); refresh(); view(page); } catch (error) { report(error); }

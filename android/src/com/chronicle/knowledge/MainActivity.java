@@ -38,16 +38,20 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private static final Object DATA_LOCK = new Object();
     private Library library;
+    private LanSync lanSync;
+    private LanSync.Pending pendingSync;
+    private volatile boolean syncBusy;
     private WebView web;
     private ValueCallback<Uri[]> imagePicker;
-    private boolean backingUp;
-    private boolean importing;
+    private volatile boolean backingUp;
+    private volatile boolean importing;
     private SnapshotImport pendingImport;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         try {
-            library = Library.open(this);
+            lanSync = new LanSync(this);
+            library = lanSync.openActive();
         } catch (Exception error) {
             new AlertDialog.Builder(this).setMessage("无法初始化 Chronicle 资料库")
                     .setPositiveButton("关闭", (dialog, which) -> finish()).show();
@@ -154,10 +158,32 @@ public final class MainActivity extends Activity {
             synchronized (DATA_LOCK) {
                 try {
                     JSONObject input = new JSONObject(payload);
+                    if (java.util.Set.of("save", "tag", "upload", "discard", "delete", "import").contains(operation)
+                            && (syncBusy || lanSync.isReplica())) {
+                        throw new Library.UserError("同步期间或同步副本上禁止编辑");
+                    }
                     JSONObject value = switch (operation) {
                         case "list" -> library.list();
                         case "get" -> library.get(input.getString("id"));
                         case "workNote" -> library.workNote(input.getString("id"));
+                        case "syncStatus" -> lanSync.status();
+                        case "syncPair", "syncStart" -> {
+                            if (syncBusy || importing || backingUp) throw new Library.UserError("已有资料操作正在进行");
+                            syncBusy = true;
+                            io.execute(() -> syncAction(operation, input));
+                            yield new JSONObject();
+                        }
+                        case "syncNext" -> pendingSync.snapshot.next(input.getString("after"));
+                        case "syncCommit" -> {
+                            if (pendingSync == null) throw new Library.UserError("没有可安装的同步快照");
+                            try { library = lanSync.commit(library, pendingSync); }
+                            finally { clearSync(); }
+                            yield lanSync.status();
+                        }
+                        case "syncCancel" -> {
+                            clearSync();
+                            yield lanSync.status();
+                        }
                         case "import" -> {
                             library.requireEmpty();
                             runOnUiThread(MainActivity.this::chooseImport);
@@ -193,8 +219,41 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void syncMessage(String name, String value) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript("window." + name + "?.(" + JSONObject.quote(value) + ")", null);
+        });
+    }
+
+    private void syncAction(String operation, JSONObject input) {
+        try {
+            if ("syncPair".equals(operation)) {
+                lanSync.pair(input);
+                syncBusy = false;
+                syncMessage("chronicleSyncResult", "paired");
+                return;
+            }
+            LanSync.Pending next = lanSync.prepare(library, progress -> syncMessage("chronicleSyncProgress", progress));
+            synchronized (DATA_LOCK) { pendingSync = next; }
+            if (next == null) syncBusy = false;
+            syncMessage("chronicleSyncResult", next == null ? "unchanged" : "ready");
+        } catch (Exception error) {
+            syncBusy = false;
+            String message = error instanceof Library.UserError ? error.getMessage() :
+                    error instanceof javax.net.ssl.SSLException ? "服务器证书或地址校验失败，请在电脑上核对指纹" :
+                    "同步未完成，请核对网络、剩余空间或协议。原资料仍保留。";
+            syncMessage("chronicleSyncError", message);
+        }
+    }
+
+    private void clearSync() {
+        if (pendingSync != null) pendingSync.close();
+        pendingSync = null;
+        syncBusy = false;
+    }
+
     private void chooseImport() {
-        if (importing || backingUp) return;
+        if (importing || backingUp || syncBusy) return;
         importing = true;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try {
@@ -262,7 +321,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseBackup() {
-        if (backingUp || importing) return;
+        if (backingUp || importing || syncBusy) return;
         backingUp = true;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("application/vnd.sqlite3").putExtra(Intent.EXTRA_TITLE, "chronicle-backup.sqlite");
@@ -303,7 +362,10 @@ public final class MainActivity extends Activity {
         File temp = null;
         try {
             temp = File.createTempFile("chronicle-snapshot-", ".sqlite", getCacheDir());
-            synchronized (DATA_LOCK) { library.snapshot(temp); }
+            synchronized (DATA_LOCK) {
+                if (lanSync.isReplica()) lanSync.exportReplica(library, temp);
+                else library.snapshot(temp);
+            }
             try (InputStream input = Files.newInputStream(temp.toPath());
                     OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                 if (output == null) throw new IllegalStateException("无法写入目标");
@@ -340,6 +402,7 @@ public final class MainActivity extends Activity {
         if (library != null) io.execute(() -> {
             synchronized (DATA_LOCK) {
                 discardImport();
+                clearSync();
                 library.close();
             }
         });

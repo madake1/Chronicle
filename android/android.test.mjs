@@ -25,7 +25,7 @@ test('Android web assets and migrated SQLite fixture round-trip through desktop 
     const assets = join(root, 'assets');
     await execute(process.execPath, ['android/build-web.mjs', assets]);
     const names = (await readdir(assets)).sort();
-    assert.deepEqual(names, ['index.html', 'mobile.css', 'mobile.mjs', 'notes.css', 'schema.json', 'third-party-notices.txt']);
+    assert.deepEqual(names, ['index.html', 'mobile.css', 'mobile.mjs', 'notes.css', 'schema.json', 'sync-spec.json', 'third-party-notices.txt']);
     assert.match(await readFile(join(assets, 'third-party-notices.txt'), 'utf8'), /@tiptap\/core 3\.35\.1/);
     const { version, migrations } = JSON.parse(await readFile(join(assets, 'schema.json'), 'utf8'));
     const database = join(root, 'fixture.sqlite');

@@ -11,6 +11,7 @@ const [bundle] = await Promise.all([
   copyFile('android/web/index.html', join(output, 'index.html')),
   copyFile('android/web/mobile.css', join(output, 'mobile.css')),
   copyFile('public/notes.css', join(output, 'notes.css')),
+  copyFile('sync/spec.json', join(output, 'sync-spec.json')),
   writeFile(join(output, 'schema.json'), JSON.stringify({ version: librarySchemaVersion,
     migrations: libraryMigrations.map(sql => sql.split(';').map(statement => statement.trim()).filter(Boolean)) })),
 ]);

@@ -1,0 +1,22 @@
+{
+  "protocol": 1,
+  "schema": 2,
+  "structureBytes": 16777216,
+  "imageBytes": 8388608,
+  "tables": {
+    "library": ["singleton", "mode", "versioned_writes"],
+    "works": ["id", "position", "metadata"],
+    "knowledge": ["id", "metadata"],
+    "tags": ["id", "parent_id", "name"],
+    "knowledge_tags": ["knowledge_id", "tag_id", "position"],
+    "topics": ["id", "position", "metadata"],
+    "topic_works": ["topic_id", "original_work_id", "work_id", "position"],
+    "articles": ["topic_id", "id", "position", "title"],
+    "article_blocks": ["topic_id", "article_id", "id", "position", "kind", "original_knowledge_id", "knowledge_id", "hint"],
+    "documents": ["id", "knowledge_id", "work_id", "topic_id", "article_id", "block_id", "revision", "format_version", "body"],
+    "relation_targets": ["id", "knowledge_id", "work_id", "note_id"],
+    "relations": ["first", "second"],
+    "images": ["id", "mime", "size"],
+    "document_images": ["document_id", "name", "image_id"]
+  }
+}

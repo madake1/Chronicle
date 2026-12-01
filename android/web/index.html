@@ -10,14 +10,25 @@
   <script type="module" src="mobile.mjs"></script>
 </head>
 <body>
-  <header class="app-header"><h1 id="page-title">作品库</h1>
+  <header class="app-header"><h1 id="page-title">作品库</h1><small id="replica-mode" hidden>同步副本 · 只读</small>
     <button id="new" hidden>＋ 新建</button>
     <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
-      <div><button id="backup">导出备份</button><button id="import">导入桌面备份</button></div>
+      <div><button id="sync-open">局域网同步</button><button id="backup">导出备份</button><button id="import">导入桌面备份</button></div>
     </details>
   </header>
   <main id="content">
     <p id="status" role="status"></p>
+    <section id="sync" hidden>
+      <button id="sync-back">返回</button>
+      <h2>局域网同步</h2>
+      <p id="sync-info"></p>
+      <p>首次同步只接受空的手机资料库。已有资料可先在菜单导出备份。</p>
+      <label>电脑 IPv4 <input id="sync-address" inputmode="decimal" autocomplete="off"></label>
+      <label>端口 <input id="sync-port" inputmode="numeric" value="4193"></label>
+      <label>电脑显示的证书 SHA-256 <input id="sync-pin" maxlength="95" autocomplete="off"></label>
+      <label>八位配对码 <input id="sync-code" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+      <button id="sync-pair">配对</button><button id="sync-now">手动同步</button>
+    </section>
     <section id="works">
       <input id="work-search" type="search" placeholder="搜索作品" aria-label="搜索作品">
       <ul class="catalog" id="work-list"></ul>
