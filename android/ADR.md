@@ -1,0 +1,15 @@
+# Android 知识库首阶段架构
+
+## 决策
+
+复用桌面的 Tiptap 3.35.1 编辑器、ProseMirror schema 和安全结构化阅读器。Android 使用独立的手机知识列表与阅读、编辑外壳，复用富文本样式。Android 平台代码为 Java WebView、SQLiteOpenHelper 和系统文件选择器。SDK 35 的 Android SQLite 3.44 支持当前所需的 STRICT 表、JSON 检查、外键、事务和绑定参数。APK 内附实际打包的 JS 依赖许可。Android SDK 工具、JDK 仅用于构建。
+
+Capacitor 会保留同样的 Web 编辑器，但仍须为现有 schema、SQLite 事务及图片 BLOB 选择并验证额外插件或实现原生桥接。Capacitor 7 的 Android 配置依赖 JDK 21，当前可用工具链是 JDK 17。原生 Kotlin/Room 则会再维护一套富文本 UI 或再接 WebView，且 Room 实体与既有 STRICT schema 的映射需要维护。首阶段原生薄壳直接满足离线隔离和共享 schema，依赖较小。以下资料说明相关平台能力。 [Capacitor 7 工具链](https://next.capacitorjs.com/docs/updating/7-0) · [Android SQLite 版本](https://developer.android.com/reference/android/database/sqlite/package-summary)
+
+## WebView 和本地存储边界
+
+WebView 从固定 HTTPS 虚拟域读取 APK 资源，由本地请求拦截器按路径返回，未启动 HTTP 服务。WebView 禁止文件访问及跨域导航，应用无 INTERNET 权限，并以 CSP 限制资源。JavaScript 桥只接受知识、标签、图片与备份操作。文档经共享 ProseMirror schema 校验后进入 Java 存储。Java 在 SQLite 事务内检查修订令牌、绑定参数、复核图片授权、写入正文和标签，并清理无引用 BLOB。大图片拆块读取以适应 CursorWindow。通过系统选择器授权单次文件读取，编辑器最终 JSON 只保存图片名称和 SHA-256。
+
+SQLite 建库 SQL 和迁移直接从桌面 `personal-library.mjs` 生成，应用库使用同一 application_id、schema 及正文格式 2。新的知识 UUID、`knowledge:<id>`、标签 UUID、原生 JSON、64 位十六进制随机修订令牌、图片 SHA-256 均沿用桌面语义。SQLite 采用应用私有持久目录、WAL 和外键。快照经 SQLite `VACUUM INTO` 导出及完整性校验，桌面合成 fixture 验证了还原。移动端与桌面各自独立写入。SQLite 快照是备份，不用作日常同步通道。后续同步需要单独设计设备标识、删除表示、冲突协议、附件授权与校验，稳定 ID 和修订令牌只作为已有本地语义保留。
+
+首阶段未在 Android 实机或模拟器执行业务。SDK 编译签名检查、桌面浏览器测试和跨平台 SQL fixture 不覆盖 Android 系统文件选择器、系统 SQLite 桥、应用进程生命周期或同签名覆盖安装，按 [手机验收步骤](README.md#手机验收步骤) 检查。

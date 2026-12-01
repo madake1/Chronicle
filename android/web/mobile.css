@@ -1,0 +1,25 @@
+* { box-sizing:border-box }
+:root { color-scheme: light; --bg:#f8faf8; --panel:#fff; --ink:#152a22; --line:#bed0c6; --muted:#465c51; --accent:#15654c; --soft:#deefe5 }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --bg:#151d19; --panel:#202a24; --ink:#e9f2ec; --line:#556b5e; --muted:#b4c8bd; --accent:#8fddba; --soft:#324b40 }
+}
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif }
+main { margin:auto; max-width:54rem; padding:1rem }
+header,footer { display:flex; align-items:center; gap:.5rem }
+header h1 { margin:0 auto 0 0; font-size:1.5rem }
+footer { margin:.75rem 0; justify-content:end }
+button,input,select { font:inherit; color:inherit; padding:.55rem .7rem; border:1px solid var(--line); background:var(--panel); border-radius:.45rem }
+button { cursor:pointer; min-height:44px }
+#save,#new { background:var(--soft); border-color:var(--accent) }
+label { display:block; margin:.55rem 0 }
+label input:not([type=checkbox]),#search { display:block; width:100% }
+#notes { list-style:none; margin:.65rem 0; padding:0 }
+#notes button { display:block; width:100%; text-align:start; overflow-wrap:anywhere; margin-bottom:.4rem }
+#notes small { display:block; color:var(--muted) }
+#status { color:var(--muted); margin:.6rem 0; min-height:1.5rem }
+#draft .tiptap { min-height:14rem }
+#editor { min-width:0; margin:.6rem 0 }
+.note-preview { overflow-wrap:anywhere; overflow-x:auto }
+.note-preview img { max-width:100%; height:auto }
+#draft details { margin-top:.5rem }
+#tags label { padding-inline-start:calc(var(--depth) * 1rem) }

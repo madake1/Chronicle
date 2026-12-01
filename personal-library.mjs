@@ -6,7 +6,7 @@ import { constants } from 'node:fs';
 const applicationId = 0x4348524e;
 export const librarySchemaVersion = 2;
 
-const migrations = [`
+export const libraryMigrations = [`
   CREATE TABLE library (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     mode TEXT NOT NULL CHECK (mode IN ('formal', 'development', 'demo')),
@@ -127,9 +127,9 @@ function prepareLibrary(db, mode, initialize) {
   if (!initialize && db.prepare('SELECT mode FROM library WHERE singleton = 1').get()?.mode !== mode) {
     throw new Error('Chronicle 资料库运行模式不匹配');
   }
-  for (let next = version; next < migrations.length; next++) {
+  for (let next = version; next < libraryMigrations.length; next++) {
     transaction(db, () => {
-      db.exec(migrations[next]);
+      db.exec(libraryMigrations[next]);
       if (next === 0) {
         db.prepare('INSERT INTO library (singleton, mode) VALUES (1, ?)').run(mode);
         db.exec(`PRAGMA application_id = ${applicationId}`);

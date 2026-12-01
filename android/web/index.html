@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Chronicle 知识库</title>
+  <link rel="stylesheet" href="notes.css">
+  <link rel="stylesheet" href="mobile.css">
+  <script type="module" src="mobile.mjs"></script>
+</head>
+<body>
+  <main>
+    <header><h1>知识库</h1><button id="backup">备份</button><button id="new">新建</button></header>
+    <p id="status" role="status"></p>
+    <section id="catalog">
+      <input id="search" type="search" placeholder="搜索标题或正文" aria-label="搜索标题或正文">
+      <ul id="notes"></ul>
+    </section>
+    <section id="reader" hidden>
+      <h2 id="read-title"></h2><article class="note-preview" id="body"></article>
+      <footer><button id="back">返回</button><button id="edit">编辑</button><button id="remove">删除</button></footer>
+    </section>
+    <section id="draft" hidden>
+      <label>标题（可选）<input id="title" maxlength="180"></label>
+      <div id="editor"></div>
+      <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+      <details><summary>标签</summary><div id="tags"></div>
+        <label>新标签<input id="tag-name" maxlength="100"></label>
+        <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button>
+      </details>
+      <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
+    </section>
+  </main>
+</body>
+</html>
