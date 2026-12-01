@@ -418,6 +418,12 @@ const server = createServer(async (request, response) => {
       : null;
     const content = compressed ?? await readFile(url).catch(error => {
       if (error.code !== 'ENOENT') throw error;
+      if (asset[0] === 'atlas/events-regional.json') {
+        return readFile(new URL('events-regional.json', atlasDirectory)).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return JSON.stringify({ version: 'regional-not-installed', events: [] });
+        });
+      }
       throw new NoteError(404, '资源尚未准备');
     });
     response.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8`,

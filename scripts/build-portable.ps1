@@ -20,10 +20,12 @@ $sourceZip = Join-Path $stage 'source.zip'
 $entries = @('package.json','package-lock.json','server.mjs','runtime-config.mjs','portable-launch.mjs',
   'atomic-write.mjs','personal-library.mjs','personal-maintenance.mjs','scripts/personal-library.mjs','personal-store.mjs','personal-document.mjs','personal-document-schema.mjs','note-files.mjs','note-storage.mjs','knowledge.mjs','topics.mjs','spacetime.mjs','atlas-sources.mjs',
   'atlas-place-index.mjs','atlas-event-catalog.mjs','fixtures.json','public','portable','README.md',
-  'docs/DATA_SOURCES.md','docs/HANDOFF.md','docs/V9_STORAGE.md')
+  'docs/DATA_SOURCES.md','docs/HANDOFF.md','docs/V9_STORAGE.md','docs/V9.2_RELEASE.md',
+  ':(exclude)public/atlas/events-regional.json')
 git -C $repo archive --format=zip --output=$sourceZip $commit -- $entries
 if ($LASTEXITCODE -ne 0) { throw 'Unable to archive the source commit.' }
 Expand-Archive -LiteralPath $sourceZip -DestinationPath $app
+$version = (Get-Content -LiteralPath (Join-Path $app 'package.json') -Raw | ConvertFrom-Json).version
 foreach ($name in 'Start-Chronicle.bat','Stop-Chronicle.bat') {
   Move-Item -LiteralPath (Join-Path $app "portable/$name") -Destination $package
 }
@@ -49,9 +51,9 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Production dependencies could not be installed from the lockfile.' }
 } finally { Pop-Location }
 
-@{ commit = $commit; platform = 'win-x64'; node = $nodeVersion; runtimeSha256 = $runtimeSha } |
+@{ version = $version; commit = $commit; platform = 'win-x64'; node = $nodeVersion; runtimeSha256 = $runtimeSha } |
   ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'version.json') -Encoding utf8
-$zip = Join-Path $stage "Chronicle-$short-win-x64.zip"
+$zip = Join-Path $stage "Chronicle-v$version-$short-win-x64.zip"
 Compress-Archive -LiteralPath $package -DestinationPath $zip -CompressionLevel Optimal
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $(Split-Path -Leaf $zip)" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
-import { cp, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,15 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     }
     let address = await start();
     const request = (path, options) => fetch(address + path, options);
+    await t.test('便携包可选区域事件可从独立历史资料目录读取', async () => {
+      const path = '/atlas/events-regional.json';
+      assert.deepEqual(await (await request(path)).json(), { version: 'regional-not-installed', events: [] });
+      const atlas = join(root, 'atlas-data');
+      await mkdir(atlas, { recursive: true });
+      const dataset = { version: 'local-fixture', events: [] };
+      await writeFile(join(atlas, 'events-regional.json'), JSON.stringify(dataset));
+      assert.deepEqual(await (await request(path)).json(), dataset);
+    });
     const assets = new Map();
     const fixture = source => markdownDocument(source, name => assets.get(name));
     const put = (path, value) => request(path, {
