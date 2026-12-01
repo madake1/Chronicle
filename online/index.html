@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chronicle 连接测试</title><script type="module" src="/probe.mjs"></script></head>
+<body>
+<main>
+<h1>Chronicle 连接测试</h1>
+<p>仅使用合成文字和测试图片。两台设备可刷新查看同一条测试记录。</p>
+<p id="status" role="status"></p>
+<p id="current"></p>
+<p><img id="preview" width="200" alt="合成测试图片" hidden></p>
+<p><label>测试文字 <input id="draft" maxlength="200"></label></p>
+<p><label>测试图片 <input id="photo" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label></p>
+<button id="reload">读取服务器</button>
+<button id="save" disabled>保存测试正文</button>
+</main>
+</body></html>
