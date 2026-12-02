@@ -91,6 +91,21 @@ V9.2 稳定入口和 SQLite 迁移保持原样。正式资料接入和 APK 发�
 
 该次同步请求体 78 B、响应体 1,687 B、耗时 402 ms。同步后原生读取核对了 11 部作品、1 条知识、2 个标签、1 张图片和 1 条专题引用。测量在独立应用进程内运行，未使用原 Chronicle 或界面测试版的数据目录。
 
+## alpha.4 同进程 LAN 写入
+
+alpha.4 单独通过 Issue #25 验收。先按上文生成合成库和 IP SAN 证书。合成库文件名使用 `chronicle.sqlite`，资料目录仅放此测试库和 SQLite 自身的运行日志。配置和密钥使用另一个私有目录。LAN JSON 使用上文的 `address`、`prefix`、`port`、`state`、`certificate`、`key`，并增加 `migrationBackup`，指向全新独立的预迁移备份文件。桌面权威文件由 `CHRONICLE_DATA_DIR` 决定。LAN 启动使用以下命令，替换为测试目录和配置。
+
+```powershell
+$env:CHRONICLE_MODE = 'formal'
+$env:CHRONICLE_DATA_DIR = 'C:/path/to/synthetic-data'
+$env:CHRONICLE_LAN_CONFIG = 'C:/path/to/private-qa/config.json'
+node server.mjs
+```
+
+在服务终端输入 `pair`、`devices`、`revoke <id>` 或 `quit`。同进程 LAN 和桌面使用各自的 HTTPS 和 loopback HTTP 端口。旧的 `node sync/server.mjs` 入口仍可提供只读下载。Android 先下载有标签的副本，再在知识库新增原稿。连接页的「提交待提交知识并同步」尝试上传和刷新副本。「下载快照」只刷新副本。结果未确认项锁定原稿，标签失效项可重新选标签后保存。普通 SQLite 导出不含 Outbox，原稿 ZIP 通过独立菜单导出。
+
+正式库备份由 `node scripts/personal-library.mjs backup formal <资料目录> <新备份文件>` 导出。恢复要求先停止权威服务，恢复现有库时额外指定新文件存放恢复前副本。恢复后写同步状态持久暂停；核对旧、新库回执及手机原稿，处理所有结果未知项。确认后停止权威进程，运行 `node scripts/personal-library.mjs resume-sync-after-review formal <资料目录> <库ID>`，再显式启动局域网监听。 [alpha.4 设计与回退限制](LAN_SYNC_ALPHA4_DESIGN.md)
+
 ### 大图暂存与磁盘不足复现
 
 在 Windows 准备 Node.js 24、PowerShell 7、OpenSSL 和 `android/build.ps1` 所需的 Android SDK、JDK，运行 `npm ci`。连接一台已授权 USB 调试的手机，电脑和手机保持在同一家庭 Wi-Fi。传入 Windows 物理 WLAN 的私网 IPv4 和子网前缀。若 OpenSSL 不在 PATH，可用 `CHRONICLE_QA_OPENSSL` 指定可执行文件。

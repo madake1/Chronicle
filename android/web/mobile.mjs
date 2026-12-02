@@ -33,8 +33,11 @@ function call(operation, value = {}) {
 function view(name) {
   screen = name;
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
-  $('new').hidden = name !== 'catalog' || syncState.readonly;
-  $('edit').hidden = $('remove').hidden = $('import').hidden = Boolean(syncState.readonly);
+  $('new').hidden = name !== 'catalog';
+  $('edit').hidden = $('remove').hidden = Boolean(syncState.readonly && !editablePending(current));
+  $('import').hidden = Boolean(syncState.readonly);
+  $('backup-outbox').hidden = !syncState.readonly;
+  $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
   $('page-title').textContent = name === 'draft' ? '编辑知识' : name === 'sync' ? '连接' : pages[page];
@@ -55,6 +58,11 @@ function attempt(action) {
 }
 const label = note => note.title || '无标题知识';
 const assetPath = id => '/api/knowledge/' + id + '/assets';
+const editablePending = note => ['draft', 'rejected'].includes(note?.queueStatus);
+const queueLabel = note => ({
+  draft: '待提交', unknown: '等待服务器确认', uploaded: '已上传，待重新同步',
+  rejected: note.receipt?.code === 'missing-tags' ? '标签已失效，请重新选择' : '提交被拒绝，请核对原稿',
+})[note.queueStatus];
 const timeline = mountTimeline({
   axis: $('axis'), range: $('year-range'), group: $('axis-group'), unknown: $('unknown'),
   fit: $('zoom-fit'), zoomIn: $('zoom-in'), zoomOut: $('zoom-out'),
@@ -92,7 +100,7 @@ function renderList() {
   const query = $('search').value.trim().toLocaleLowerCase();
   const visible = notes.filter(note => (note.title + '\n' + note.text).toLocaleLowerCase().includes(query));
   $('notes').replaceChildren(...visible.map(note => listEntry(label(note),
-    [note.text.slice(0, 110), tagNames(note.tagIds)], () => openDetail('knowledge', note.id))));
+    [note.text.slice(0, 110), tagNames(note.tagIds), queueLabel(note)], () => openDetail('knowledge', note.id))));
   if (!visible.length) {
     const empty = document.createElement('li');
     empty.textContent = query ? '没有匹配的知识' : '暂无知识';
@@ -171,7 +179,7 @@ function read(id) {
   current = call('get', { id });
   activeId = id;
   $('read-title').textContent = label(current);
-  $('read-tags').textContent = tagNames(current.tagIds);
+  $('read-tags').textContent = [tagNames(current.tagIds), queueLabel(current)].filter(Boolean).join(' · ');
   $('body').innerHTML = renderPersonalDocument(current.document, name => assetPath(id) + '/' + name);
   related($('knowledge-related'), ['knowledge:' + id]);
   view('reader');
@@ -216,11 +224,12 @@ function draftValue() {
   return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
 }
 function openDraft(note) {
-  if (syncBusy || syncState.readonly) throw new Error('同步模式下资料只读');
+  if (syncBusy || syncState.readonly && note.revision && !editablePending(note)) throw new Error('同步副本或等待确认的知识只读');
   positions.set(screen, content.scrollTop);
   positions.delete('draft');
   current = note;
   const id = note.id;
+  if (syncState.readonly) call('outboxBegin', { id });
   granted = new Map(Object.entries(note.assets ?? {}));
   $('title').value = note.title ?? '';
   $('tag-name').value = '';
@@ -231,7 +240,7 @@ function openDraft(note) {
     assetsUrl: () => assetPath(id),
     markdownImport: false,
     pickImage: () => $('image').click(),
-    discard: async name => { call('discard', { id, name }); authorization.delete(name); },
+    discard: async name => { call(syncState.readonly ? 'outboxDiscard' : 'discard', { id, name }); authorization.delete(name); },
     async upload(file) {
       if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
       const data = await new Promise((resolve, reject) => {
@@ -240,7 +249,7 @@ function openDraft(note) {
         reader.onload = () => resolve(reader.result.split(',')[1]);
         reader.readAsDataURL(file);
       });
-      const image = call('upload', { id, mime: file.type, data });
+      const image = call(syncState.readonly ? 'outboxUpload' : 'upload', { id, mime: file.type, data });
       authorization.set(image.name, image.attachmentId);
       return image;
     },
@@ -255,6 +264,7 @@ function closeDraft() {
       !confirm('有未保存的内容。放弃修改？')) return false;
   editor.destroy();
   editor = undefined;
+  if (syncState.readonly) call('outboxClose');
   if (current.revision) read(current.id);
   else view('catalog');
   return true;
@@ -274,7 +284,7 @@ $('edit').onclick = attempt(() => openDraft(current));
 $('cancel').onclick = attempt(closeDraft);
 $('remove').onclick = attempt(() => {
   if (!confirm('删除这条知识？')) return;
-  call('delete', { id: current.id, revision: current.revision });
+  call(syncState.readonly ? 'outboxDelete' : 'delete', { id: current.id, revision: current.revision });
   refresh();
   backDetail();
 });
@@ -299,7 +309,7 @@ $('save').onclick = attempt(async () => {
   saving = $('save').disabled = true;
   editor.setEditable(false);
   try {
-    call('save', { ...draft, id: current.id, revision: current.revision });
+    call(syncState.readonly ? 'outboxSave' : 'save', { ...draft, id: current.id, revision: current.revision });
     editor.destroy();
     editor = undefined;
     refresh();
@@ -310,6 +320,10 @@ $('save').onclick = attempt(async () => {
   }
 });
 $('backup').onclick = attempt(() => call('backup'));
+$('backup-outbox').onclick = attempt(() => {
+  $('library-menu').open = false;
+  call('outboxBackup');
+});
 $('import').onclick = attempt(() => {
   $('library-menu').open = false;
   call('import');
@@ -337,17 +351,19 @@ window.chronicleBack = () => {
   return true;
 };
 window.chronicleBackupResult = ok => {
-  status.textContent = ok ? 'SQLite 备份已导出' : '备份失败，资料保持原样';
+  status.textContent = ok ? '导出成功' : '导出失败，资料保持原样';
 };
 function refreshSync() {
   syncState = call('syncStatus');
   $('replica-mode').hidden = !syncState.readonly;
-  $('sync-info').textContent = (syncState.readonly ? '当前为只读同步副本。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '现有同步知识只读。离线新增可在知识库保存，稍后手动提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。请求体 ' +
       syncState.upload + ' 字节，响应体 ' + syncState.download + ' 字节，耗时 ' + syncState.milliseconds + ' 毫秒。' : '');
   $('sync-pair').disabled = $('sync-back').disabled = syncBusy;
   $('sync-now').disabled = syncBusy || !syncState.paired;
+  $('sync-upload').hidden = !syncState.readonly;
+  $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 $('sync-open').onclick = attempt(() => {
   positions.set(screen, content.scrollTop);
@@ -368,9 +384,11 @@ $('sync-pair').onclick = attempt(() => {
   $('sync-code').value = $('sync-pin').value = '';
 });
 $('sync-now').onclick = attempt(() => beginSync('syncStart'));
+$('sync-upload').onclick = attempt(() => beginSync('syncUpload'));
 window.chronicleSyncError = message => {
   syncBusy = false;
   refreshSync();
+  refresh();
   status.textContent = message;
 };
 window.chronicleSyncProgress = message => { status.textContent = message; };
@@ -385,6 +403,7 @@ window.chronicleSyncResult = async result => {
     }
     syncBusy = false;
     refreshSync();
+    if (result === 'unchanged') refresh();
     status.textContent = { paired: '配对成功', unchanged: '没有变化，保留当前副本', ready: '已更新只读副本' }[result];
   } catch (error) {
     call('syncCancel');

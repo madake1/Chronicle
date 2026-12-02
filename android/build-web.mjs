@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { libraryMigrations, librarySchemaVersion } from '../personal-library.mjs';
+import { libraryMigrations, mobileSchemaVersion } from '../personal-library.mjs';
 
 const output = resolve(process.argv[2]);
 await mkdir(output, { recursive: true });
@@ -12,8 +12,9 @@ const [bundle] = await Promise.all([
   copyFile('android/web/mobile.css', join(output, 'mobile.css')),
   copyFile('public/notes.css', join(output, 'notes.css')),
   copyFile('sync/spec.json', join(output, 'sync-spec.json')),
-  writeFile(join(output, 'schema.json'), JSON.stringify({ version: librarySchemaVersion,
-    migrations: libraryMigrations.map(sql => sql.split(';').map(statement => statement.trim()).filter(Boolean)) })),
+  writeFile(join(output, 'schema.json'), JSON.stringify({ version: mobileSchemaVersion,
+    migrations: libraryMigrations.slice(0, mobileSchemaVersion)
+      .map(sql => sql.split(';').map(statement => statement.trim()).filter(Boolean)) })),
 ]);
 
 const packages = new Set(Object.keys(bundle.metafile.inputs).flatMap(file => {

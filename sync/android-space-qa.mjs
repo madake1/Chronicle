@@ -8,13 +8,16 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { generateSnapshot } from '../android/synthetic-snapshot.mjs';
-import { openLibrary } from '../personal-library.mjs';
+import { enableSyncAuthority, openLibrary } from '../personal-library.mjs';
+import { validatePersonalLibrary } from '../personal-maintenance.mjs';
 import { knowledgeDocument, personalStore } from '../personal-store.mjs';
+import { createWriteQueue } from '../runtime-config.mjs';
 import { syntheticPng } from './synthetic-png.mjs';
 import { startSync } from './server.mjs';
 import { digest } from './snapshot.mjs';
 
-const [address, prefixArg] = process.argv.slice(2);
+const [address, prefixArg, mode] = process.argv.slice(2);
+assert(mode === undefined || mode === '--alpha4');
 const prefix = Number(prefixArg);
 assert(isIPv4(address) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address));
 assert(Number.isInteger(prefix) && prefix >= 16 && prefix <= 30, 'Pass the physical LAN IPv4 and prefix');
@@ -60,6 +63,15 @@ try {
   const ids = await generateSnapshot(source, { extensions: false });
   desktop = await openLibrary(source, { mode: 'formal' });
   const store = personalStore(desktop);
+  const library = randomUUID();
+  const queueWrite = createWriteQueue().enqueue;
+  if (mode) await enableSyncAuthority(desktop, {
+    library, backupPath: join(root, 'pre-migration.sqlite'), validate: validatePersonalLibrary,
+  });
+  let fault;
+  let uploads = 0;
+  let commits = 0;
+  let injected = 0;
   const owner = knowledgeDocument(ids.note);
   const photos = [];
   const sizes = [];
@@ -76,9 +88,27 @@ try {
   }
   const cert = await readFile(certFile);
   server = await startSync({ file: source, address, port: 0, cert, key: await readFile(keyFile),
-    state: { library: randomUUID(), devices: {} },
+    state: { library, devices: {} },
+    authority: mode ? { db: desktop, store, queueWrite } : undefined,
+    observeRequest(req) {
+      if (req.method === 'PUT' && req.url.startsWith('/v2/')) {
+        uploads++;
+        if (fault === 'image') req.once('data', () => { injected++; req.destroy(); });
+      }
+      if (req.method === 'POST' && req.url.endsWith('/commit')) commits++;
+      if (fault === 'snapshot' && req.method === 'POST' && req.url === '/v1/snapshot') {
+        injected++;
+        req.destroy();
+      }
+    },
+    dropResponse(req, status, result) {
+      if (fault !== 'receipt' || !req.url.endsWith('/commit') || status !== 200 || result.receipt?.status !== 'committed') return false;
+      injected++;
+      return true;
+    },
     allowPeer: peer => isIPv4(peer) && (ipNumber(peer) & mask) === (ipNumber(address) & mask) });
   async function instrument(operation, extras = []) {
+    console.error('Running ' + operation);
     let stdout;
     try {
       ({ stdout } = await usb('shell', 'am', 'instrument', '-w', '-r', '-e', 'lab', lab, '-e', 'lanCase',
@@ -106,7 +136,71 @@ try {
   assert.equal(reuse.images, retry.images);
   assert(retry.download > sizes[1] && reuse.download < sizes[1], 'Unexpected image transfer');
   assert.equal(preflight.space.samples.some(sample => sample.phase === 'staging-open'), false);
-  console.log(JSON.stringify({ photoBytes: sizes, first, preflight, sqliteFull, pointerFull, retry, reuse }, null, 2));
+  let alpha4;
+  if (mode) {
+    const note = randomUUID();
+    const tag = ['-e', 'tag', ids.child];
+    const noteArg = ['-e', 'knowledgeId', note];
+    const fixture = desktop.prepare('SELECT bytes FROM images ORDER BY length(bytes) LIMIT 1').get().bytes;
+    const newImage = syntheticPng(16);
+    const notes = id => desktop.prepare('SELECT count(*) AS n FROM knowledge WHERE id=?').get(id).n;
+    const receipts = id => desktop.prepare("SELECT count(*) AS n FROM sync_create_receipts WHERE json_extract(receipt,'$.knowledgeId')=?").get(id).n;
+    const forceStop = () => usb('shell', 'am', 'force-stop', packageName);
+    const draft = await instrument('outbox-save', [...noteArg, ...tag,
+      '-e', 'fixtureImage', Buffer.from(fixture).toString('base64'), '-e', 'newImage', newImage.toString('base64')]);
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.images, 2);
+    assert.equal((await instrument('outbox-delete-test', ['-e', 'knowledgeId', randomUUID()])).deleted, true);
+    await forceStop();
+    fault = 'image';
+    const interrupted = await instrument('outbox-expect-upload-error', noteArg);
+    assert.equal(interrupted.status, 'unknown');
+    assert.equal(interrupted.op, draft.op);
+    assert.equal(notes(note), 0);
+    assert.equal(uploads, 1);
+    assert.equal(commits, 0);
+    await forceStop();
+    assert.equal((await instrument('outbox-lock', noteArg)).hash, draft.hash);
+    fault = 'receipt';
+    const lost = await instrument('outbox-expect-upload-error', noteArg);
+    assert.equal(lost.status, 'unknown');
+    assert.equal(notes(note), 1);
+    assert.equal(receipts(note), 1);
+    assert.equal(uploads, 2);
+    assert.equal(commits, 1);
+    await forceStop();
+    fault = 'snapshot';
+    const downloaded = await instrument('outbox-download-failure', noteArg);
+    assert.equal(downloaded.status, 'uploaded');
+    assert.equal(downloaded.receipt.status, 'committed');
+    assert.equal(uploads, 2);
+    assert.equal(commits, 1);
+    await forceStop();
+    fault = undefined;
+    assert.equal((await instrument('outbox-refresh', noteArg)).status, 'cleared');
+    assert.equal(notes(note), 1);
+    assert.equal(receipts(note), 1);
+    const invalid = randomUUID();
+    const invalidArg = ['-e', 'knowledgeId', invalid];
+    const withTag = await instrument('outbox-save', [...invalidArg, ...tag]);
+    await queueWrite(() => desktop.prepare('DELETE FROM tags WHERE id=?').run(ids.child));
+    const rejected = await instrument('outbox-upload', invalidArg);
+    assert.equal(rejected.status, 'rejected');
+    assert.deepEqual(rejected.receipt.missingTags, [ids.child]);
+    assert.equal(notes(invalid), 0);
+    const fixed = await instrument('outbox-fix', invalidArg);
+    assert.notEqual(fixed.op, withTag.op);
+    assert.equal((await instrument('outbox-upload', invalidArg)).status, 'uploaded');
+    assert.equal((await instrument('outbox-refresh', invalidArg)).status, 'cleared');
+    assert.equal(notes(invalid), 1);
+    assert.equal(receipts(invalid), 2);
+    assert.equal(injected, 3);
+    validatePersonalLibrary(desktop);
+    alpha4 = { interrupted: interrupted.status, lostReceipt: lost.status, failedSnapshot: downloaded.status,
+      finalOutbox: 'cleared', rejected: rejected.status, uploadAttempts: uploads, commitAttempts: commits,
+      newImageBytes: newImage.length, injected, forceStops: 4 };
+  }
+  console.log(JSON.stringify({ photoBytes: sizes, first, preflight, sqliteFull, pointerFull, retry, reuse, alpha4 }, null, 2));
 } finally {
   const cleanup = await Promise.allSettled([
     (async () => { await server?.close(); })(),
