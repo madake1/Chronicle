@@ -3,6 +3,7 @@ package com.chronicle.knowledge;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.os.Bundle;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -10,16 +11,22 @@ import java.io.File;
 import java.util.UUID;
 
 public final class LibraryCheck extends Instrumentation {
+    private Bundle arguments;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        this.arguments = arguments;
         start();
     }
 
     @Override public void onStart() {
         Bundle output = new Bundle();
         try {
-            verify();
-            output.putString("stream", "\nChronicle native SQLite checks passed\n");
+            if (arguments != null && arguments.containsKey("lanCase")) {
+                output.putString("stream", "\n" + verifyLan() + "\n");
+            } else {
+                verify();
+                output.putString("stream", "\nChronicle native SQLite checks passed\n");
+            }
             finish(Activity.RESULT_OK, output);
         } catch (Exception | AssertionError error) {
             output.putString("stream", "\nFAILED: " + error.getClass().getSimpleName() + " — " + error.getMessage() + "\n");
@@ -29,6 +36,149 @@ public final class LibraryCheck extends Instrumentation {
 
     private static void check(boolean result, String step) {
         if (!result) throw new AssertionError(step);
+    }
+
+    private JSONObject verifyLan() throws Exception {
+        Context target = getTargetContext();
+        String key = arguments.getString("lab", "");
+        check(key.matches("[a-f0-9]{16}"), "isolated LAN test lab name");
+        File directory = new File(target.getCacheDir(), "chronicle-lan-qa-" + key);
+        check(directory.isDirectory() || directory.mkdir(), "create isolated test directory");
+        Context context = new ContextWrapper(target) {
+            @Override public File getDatabasePath(String name) { return new File(directory, name); }
+            @Override public File getNoBackupFilesDir() { return directory; }
+            @Override public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String name, int flags,
+                    android.database.sqlite.SQLiteDatabase.CursorFactory factory,
+                    android.database.DatabaseErrorHandler handler) {
+                return android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name).getAbsolutePath(), factory, handler);
+            }
+        };
+        String operation = arguments.getString("lanCase");
+        LanSync sync = new LanSync(context);
+        if (operation.equals("pair") || operation.equals("bad-pin") || operation.equals("bad-code")) {
+            JSONObject input = new JSONObject().put("address", arguments.getString("address"))
+                    .put("port", Integer.parseInt(arguments.getString("port")))
+                    .put("pin", arguments.getString("pin")).put("code", arguments.getString("code"));
+            try {
+                JSONObject status = sync.pair(input);
+                check(operation.equals("pair"), "bad pairing accepted");
+                return status.put("case", operation);
+            } catch (javax.net.ssl.SSLException error) {
+                check(operation.equals("bad-pin"), "unexpected TLS failure");
+                return new JSONObject().put("case", operation).put("rejected", true);
+            } catch (Library.UserError error) {
+                check(operation.equals("bad-code") && error.getMessage().contains("403"), "unexpected pairing rejection");
+                return new JSONObject().put("case", operation).put("rejected", true);
+            }
+        }
+        try (Library old = sync.openActive()) {
+            int count = old.list().getJSONArray("notes").length();
+            if (operation.equals("local-protection")) {
+                check(!sync.isReplica(), "protection test requires independent library");
+                if (count == 0) {
+                    JSONObject paragraph = new JSONObject().put("type", "paragraph").put("content", new JSONArray()
+                            .put(new JSONObject().put("type", "text").put("text", "未同步的合成知识")));
+                    old.save(new JSONObject().put("id", UUID.randomUUID()).put("revision", JSONObject.NULL)
+                            .put("title", "合成本地资料").put("tagIds", new JSONArray())
+                            .put("document", new JSONObject().put("type", "doc").put("content", new JSONArray().put(paragraph))));
+                }
+                try {
+                    sync.prepare(old, ignored -> {});
+                    throw new AssertionError("nonempty library accepted");
+                } catch (Library.UserError error) {
+                    check(error.getMessage().contains("已有内容"), "wrong nonempty rejection");
+                    check(old.list().getJSONArray("notes").getJSONObject(0).getString("text")
+                            .equals("未同步的合成知识"), "legacy content lost");
+                    return new JSONObject().put("case", operation).put("rejected", true);
+                }
+            }
+            if (operation.equals("local-replica-change")) {
+                check(sync.isReplica(), "test requires an isolated synced replica");
+                var state = new android.util.AtomicFile(new File(directory, "lan-sync.json"));
+                var slot = new JSONObject(new String(state.readFully(), java.nio.charset.StandardCharsets.UTF_8)).getString("slot");
+                check(slot.matches("chronicle-sync-[a-f0-9-]{36}\\.sqlite"), "expected synthetic replica name");
+                File file = context.getDatabasePath(slot);
+                byte[] original = java.nio.file.Files.readAllBytes(file.toPath());
+                old.close();
+                try {
+                    try (var changed = android.database.sqlite.SQLiteDatabase.openDatabase(file.getAbsolutePath(), null,
+                            android.database.sqlite.SQLiteDatabase.OPEN_READWRITE | android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS)) {
+                        changed.execSQL("UPDATE works SET metadata=json_set(metadata,'$.synopsis','合成外部改动') WHERE id='qa-work'");
+                    }
+                    try {
+                        sync.prepare(old, ignored -> {});
+                        throw new AssertionError("locally changed replica accepted");
+                    } catch (Library.UserError error) {
+                        check(error.getMessage().contains("本地变更"), "wrong locally changed replica rejection");
+                        check(Library.scalar(old.getReadableDatabase(), "SELECT json_extract(metadata,'$.synopsis') FROM works WHERE id='qa-work'")
+                                .equals("合成外部改动"), "local change was silently replaced");
+                    }
+                    return new JSONObject().put("case", operation).put("rejected", true);
+                } finally {
+                    old.close();
+                    java.nio.file.Files.write(file.toPath(), original);
+                }
+            }
+            if (operation.equals("offline")) return deviceContents(old, sync.status().put("case", operation));
+            try (LanSync.Pending pending = sync.prepare(old, progress -> {
+                if (operation.equals("connection-loss") && progress.equals("读取压缩结构")) pause("before-structure");
+            })) {
+                check(!operation.equals("revoked"), "revoked device accepted");
+                if (pending == null) return deviceContents(old, sync.status().put("case", operation).put("unchanged", true));
+                long staged = pending.snapshot.file.length();
+                if (operation.equals("abort")) {
+                    check(old.list().getJSONArray("notes").length() == count, "old library changed before commit");
+                    return sync.status().put("case", operation).put("staged", staged);
+                }
+                if (operation.equals("force-stop")) pause("before-commit");
+                check(!operation.equals("connection-loss"), "server was not stopped during transfer");
+                try (Library active = sync.commit(old, pending)) {
+                    return deviceContents(active, sync.status().put("case", operation).put("staged", staged));
+                }
+            } catch (Library.UserError error) {
+                check(operation.equals("revoked") && error.getMessage().contains("401"), "unexpected sync rejection");
+                return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
+            } catch (java.io.IOException error) {
+                if (!operation.equals("connection-loss")) throw error;
+                return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
+            }
+        }
+    }
+
+    private void pause(String point) {
+        Bundle message = new Bundle();
+        message.putString("stream", "\nChronicle QA paused " + point + "\n");
+        sendStatus(1, message);
+        android.os.SystemClock.sleep(12_000);
+    }
+
+    private JSONObject deviceContents(Library library, JSONObject result) throws Exception {
+        JSONObject listing = library.list();
+        var db = library.getReadableDatabase();
+        long images = android.database.DatabaseUtils.longForQuery(db, "SELECT count(*) FROM images", null);
+        long articles = android.database.DatabaseUtils.longForQuery(db, "SELECT count(*) FROM article_blocks WHERE kind='knowledge'", null);
+        check("ok".equals(Library.scalar(db, "PRAGMA integrity_check")), "device SQLite integrity");
+        check(Library.scalar(db, "PRAGMA foreign_key_check") == null, "device SQLite foreign keys");
+        if (result.optBoolean("readonly")) {
+            check(listing.getJSONArray("works").length() == 11, "work list");
+            check(listing.getJSONArray("works").getJSONObject(0).getJSONArray("segments")
+                    .getJSONObject(0).getInt("start") == -2, "dated cross-era annotation");
+            check(listing.getJSONArray("notes").getJSONObject(0).getJSONArray("annotations")
+                    .getJSONObject(0).getInt("start") == 0, "knowledge time annotation");
+            check(listing.getJSONArray("tags").getJSONObject(0).has("parentId"), "tag hierarchy");
+            check(listing.getJSONArray("relations").length() == 1, "work and knowledge relationship");
+            check(library.workNote("qa-work").getJSONObject("document").getString("type").equals("doc"), "work note document");
+            String image = Library.scalar(db, "SELECT name FROM document_images WHERE document_id='work-note:qa-work'");
+            check(image != null && library.workImage("qa-work", image).bytes().length > 0, "work image read");
+            check(articles == 1, "topic knowledge reference");
+            try {
+                library.getWritableDatabase();
+                throw new AssertionError("replica database is writable");
+            } catch (IllegalStateException expected) {}
+        }
+        return result.put("works", listing.getJSONArray("works").length()).put("notes", listing.getJSONArray("notes").length())
+                .put("tags", listing.getJSONArray("tags").length()).put("images", images).put("references", articles)
+                .put("body", listing.getJSONArray("notes").length() == 0 ? "" : listing.getJSONArray("notes").getJSONObject(0).getString("text"));
     }
 
     private void verify() throws Exception {
@@ -94,7 +244,7 @@ public final class LibraryCheck extends Instrumentation {
                     check(target.get(id).getString("revision").equals(revision), "empty import preserves revision");
                     check(target.image(id, name) != null, "empty import preserves image");
                 }
-                java.nio.file.Files.writeString(file.toPath(), "corrupt");
+                java.nio.file.Files.write(file.toPath(), "corrupt".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 try {
                     new SnapshotImport(file, version, structure).close();
                     throw new AssertionError("corrupt import accepted");

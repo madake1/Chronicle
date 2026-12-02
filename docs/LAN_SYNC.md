@@ -30,7 +30,7 @@ node sync/server.mjs "$area/config.json"
 
 ## Android 人工验收
 
-1. 在 Android 15+ 覆盖安装同签名候选，保留 alpha.2 本地资料。通过右上角导出已有资料。尝试手动同步时，非空独立库应拒绝。使用另一台空测试手机或独立 Android 用户环境完成首次同步。
+1. 在 Android 15+ 覆盖安装同签名候选，保留 alpha.2 本地资料。通过右上角导出已有资料。尝试手动同步时，非空独立库应拒绝。日常手机使用机主用户内的应用层测试目录或独立测试构建完成首次合成同步。完整前台 UI 验收使用已有空资料的测试构建或专用测试机。
 2. 手机与电脑连接同一家庭 Wi-Fi。电脑输入 `pair`，把电脑屏幕上的 IP、端口、证书 SHA-256 和一次性配对码填进手机右上角「局域网同步」。核对错误证书及过期配对码失败。使用 `devices` 查看设备 ID，`revoke <id>` 撤销单一设备，`revoke all` 撤销所有设备，`quit` 停止监听。
 3. 手动同步，核对三栏、图片、标签、专题引用的导出恢复以及只读标记。不要退出未保存草稿来触发同步。记录 UI 的上下行请求体和耗时，进行不变、只改正文、加一图、重复和删除图场景。
 4. 在同步途中断开 Wi-Fi、强停应用或在空测试设备上施加磁盘空间压力。重开应看到旧副本或已经完整验证的新副本。联网后手动重试。旧手机库的原文件始终独立保留。若校验提示本地副本被修改，保留旧资料并停止替换。
@@ -52,5 +52,35 @@ Node.js 24、真实 loopback HTTPS、两张约 1 MiB 的 512×512 随机像素 P
 | 中止后保留旧文件 | 140 | 1,633 | 0 | 1,390 | 381,896 | 27 |
 
 本地工具还覆盖证书不匹配、配对过期与次数、设备撤销、错误库/协议、未知 schema、图片损坏、解压上限和重复请求。中止场景在切换之前主动放弃暂存，未模拟实机断电或磁盘耗尽。
+
+### 2026-12-02 Android 原生实机验收
+
+Android 16 接家庭 Wi-Fi。Windows 端绑定物理 WLAN，ADB 只通过 USB 安装和启动测试；HTTPS 流量走 WLAN。网络和防火墙配置未改动。已用 ADB 同签名覆盖安装 alpha.3（安装前设备报告 alpha.2）。
+
+后台入口为 `com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck`，由
+`adb shell am instrument --user 0 -w` 启动于目标应用进程 `com.chronicle.knowledge`。测试 APK 以同一源代码编译生产 TLS、`LanSync`、`Library` 和 `SnapshotImport`，测试直接调用这些类。它在目标应用私有缓存中使用独立、随机命名的目录，使用 `ContextWrapper` 重定向 SQLite 和配对状态。测试目录与机主日常 Chronicle 数据分离；此轮装置测试未读取机主正式库全部内容。示例命令如下，`lab` 使用测试专用的 16 位小写十六进制标识。配对测试在终端额外输入临时地址、端口、证书指纹及一次性配对码，仅保留测试结论。
+
+```powershell
+adb install --no-incremental -r <同签名 Instrumentation APK>
+adb shell am instrument --user 0 -w com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
+adb shell am instrument --user 0 -w -e lab <合成测试目录标识> -e lanCase unchanged com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
+```
+
+这些是原生层实测，覆盖真实 TLS、SQLite 读写和故障恢复。它们没有调用生产 WebView、JavaScript Bridge 或 ProseMirror 前台校验。之前的桌面 Edge 测试使用模拟桥覆盖草稿提示、同步入口和字节显示。手机三栏视觉、前台草稿保护及完整 WebView → Bridge → 原生链路仍待单独实测。
+
+下表是实机 HTTP 请求体和响应体流量，不含握手和头。暂存为校验后、切换前的 SQLite 主文件大小，不含 WAL 峰值、旧副本和系统缓存。合成首库有一张小图，新增图约 1 MiB。每次校验 SQLite 完整性及外键。
+
+| 场景 | 请求体 B | 响应体 B | 暂存主文件 B | 耗时 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 首次 | 78 | 1,734 | 196,608 | 262 |
+| 无变化 | 140 | 156 | 0 | 48 |
+| 只改正文 | 140 | 1,651 | 196,608 | 263 |
+| 新增一图 | 140 | 1,051,223 | 1,245,184 | 403 |
+| 重复引用同图 | 140 | 1,754 | 1,245,184 | 250 |
+| 删除图片 | 140 | 1,619 | 196,608 | 230 |
+| 切换前强停后的重试 | 140 | 1,623 | 196,608 | 293 |
+| 服务中止并重启后的重试 | 140 | 1,625 | 196,608 | 503 |
+
+正确证书配对、错误证书、实际过期配对码、撤销设备、未同步合成知识和有本地修改的副本均按预期处理。切换前仅强停 Chronicle，重启读到旧副本，重试后读到新版。下载过程中在手机收到摘要后关闭 Windows 测试服务，手机保留旧副本，服务停止期间仍可读，恢复服务后重试成功。设备 Wi-Fi 开关未改动。实机核对 11 部作品、1 条知识、2 个标签、跨纪元标注、作品笔记和图片以及专题引用。原生测试曾因 `Files.writeString` 在此设备运行时缺失而崩溃，改用 `Files.write` 并重新覆盖安装测试 APK 后通过。候选主 APK 没有这处测试代码。
 
 V9.2 稳定入口和 SQLite 迁移保持原样。正式资料接入和 APK 发布另经授权。同步以后仍用唯一权威库。手机待提交操作、幂等回执及冲突处理另立需求。
