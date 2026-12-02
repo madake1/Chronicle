@@ -40,7 +40,8 @@ function view(name) {
   $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
-  $('page-title').textContent = name === 'draft' ? '编辑知识' : name === 'sync' ? '连接' : pages[page];
+  $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') : name === 'sync' ? '连接' : pages[page];
+  showReplicaBadge();
   for (const button of document.querySelectorAll('[data-page]')) {
     if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -355,7 +356,7 @@ window.chronicleBackupResult = ok => {
 };
 function refreshSync() {
   syncState = call('syncStatus');
-  $('replica-mode').hidden = !syncState.readonly;
+  showReplicaBadge();
   $('sync-info').textContent = (syncState.readonly ? '现有同步知识只读。离线新增可在知识库保存，稍后手动提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
@@ -365,6 +366,9 @@ function refreshSync() {
   $('sync-now').disabled = syncBusy || !syncState.paired;
   $('sync-upload').hidden = !syncState.readonly;
   $('sync-upload').disabled = syncBusy || !syncState.paired;
+}
+function showReplicaBadge() {
+  $('replica-mode').hidden = !syncState.readonly || screen === 'draft' || screen === 'reader' && Boolean(current?.queueStatus);
 }
 $('sync-open').onclick = attempt(() => {
   positions.set(screen, content.scrollTop);
