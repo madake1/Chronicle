@@ -55,6 +55,7 @@
 .note-preview img { display: block; max-width: 100%; height: auto; }
 .note-preview blockquote { border-left: 3px solid var(--line); padding-left: .8rem; color: var(--muted); }
 .note-preview pre { overflow-x: auto; padding: .7rem; background: var(--soft); }
+:is(.rich-body .tiptap, .note-preview) pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .library-actions, .batch-toolbar {
   display: flex;
