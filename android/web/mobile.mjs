@@ -358,8 +358,9 @@ function refreshSync() {
   $('replica-mode').hidden = !syncState.readonly;
   $('sync-info').textContent = (syncState.readonly ? '现有同步知识只读。离线新增可在知识库保存，稍后手动提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
-    (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。请求体 ' +
-      syncState.upload + ' 字节，响应体 ' + syncState.download + ' 字节，耗时 ' + syncState.milliseconds + ' 毫秒。' : '');
+    (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
+      syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
+      syncState.milliseconds + ' 毫秒。提交并同步时，两项数字包含提交和快照两个阶段的传输正文。' : '');
   $('sync-pair').disabled = $('sync-back').disabled = syncBusy;
   $('sync-now').disabled = syncBusy || !syncState.paired;
   $('sync-upload').hidden = !syncState.readonly;

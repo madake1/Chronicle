@@ -167,12 +167,16 @@ final class LanSync {
     }
 
     Pending prepare(Library current, Consumer<String> progress) throws Exception {
+        return prepare(current, null, progress);
+    }
+
+    Pending prepare(Library current, Outbox outbox, Consumer<String> progress) throws Exception {
         verifyCurrent(current);
         String active = state.optString("slot");
         File directory = context.getDatabasePath("chronicle.sqlite").getParentFile();
-        if (!state.has("token")) throw new Library.UserError("请先完成局域网配对");
         long begin = SystemClock.elapsedRealtime();
-        Http remote = new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
+        Http remote = connected();
+        if (outbox != null) upload(outbox, progress, remote);
         String known = state.optString("digest", null);
         JSONObject answer = remote.json("POST", "/v1/snapshot", new JSONObject()
                 .put("library", state.getString("library")).put("protocol", spec.getInt("protocol"))
@@ -367,8 +371,17 @@ final class LanSync {
 
     void upload(Outbox outbox, Consumer<String> progress) throws Exception {
         if (!isReplica() || !state.has("token")) return;
+        upload(outbox, progress, connected());
+    }
+
+    private Http connected() throws Exception {
+        if (!state.has("token")) throw new Library.UserError("请先完成局域网配对");
+        return new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
+    }
+
+    private void upload(Outbox outbox, Consumer<String> progress, Http remote) throws Exception {
+        if (!isReplica()) return;
         String library = libraryId();
-        Http remote = new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
         String base = "/v2/create-operations/";
         java.util.List<Outbox.Item> items = outbox.items(library);
         if (items.stream().noneMatch(item -> item.status().equals("draft") || item.status().equals("unknown"))) return;

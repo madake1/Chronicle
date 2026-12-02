@@ -294,11 +294,12 @@ public final class MainActivity extends Activity {
                 syncMessage("chronicleSyncResult", "paired");
                 return;
             }
-            if ("syncUpload".equals(operation)) {
+            boolean submit = "syncUpload".equals(operation);
+            if (submit) {
                 synchronized (DATA_LOCK) { lanSync.reconcileOutbox(library, outbox); }
-                lanSync.upload(outbox, progress -> syncMessage("chronicleSyncProgress", progress));
             }
-            LanSync.Pending next = lanSync.prepare(library, progress -> syncMessage("chronicleSyncProgress", progress));
+            LanSync.Pending next = lanSync.prepare(library, submit ? outbox : null,
+                    progress -> syncMessage("chronicleSyncProgress", progress));
             synchronized (DATA_LOCK) { pendingSync = next; }
             if (next == null) {
                 synchronized (DATA_LOCK) { lanSync.reconcileOutbox(library, outbox); }
