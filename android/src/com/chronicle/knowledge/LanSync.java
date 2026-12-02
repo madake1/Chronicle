@@ -4,6 +4,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteFullException;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import org.json.JSONArray;
@@ -35,10 +36,21 @@ final class LanSync {
     private final Context context;
     private final AtomicFile stateFile;
     private final JSONObject spec;
+    private final SpaceProbe space;
     private volatile JSONObject state;
 
     LanSync(Context context) throws Exception {
+        this(context, new SpaceProbe() {});
+    }
+
+    interface SpaceProbe {
+        default long available(File directory) { return directory.getUsableSpace(); }
+        default void observe(String phase, File staging, SQLiteDatabase db) throws IOException {}
+    }
+
+    LanSync(Context context, SpaceProbe space) throws Exception {
         this.context = context;
+        this.space = space;
         stateFile = new AtomicFile(new File(context.getNoBackupFilesDir(), "lan-sync.json"));
         File base = stateFile.getBaseFile();
         state = base.exists() || new File(base + ".bak").exists()
@@ -52,6 +64,9 @@ final class LanSync {
         byte[] bytes = next.toString().getBytes(StandardCharsets.UTF_8);
         FileOutputStream output = stateFile.startWrite();
         try {
+            if (next.has("slot") && !next.getString("slot").equals(state.optString("slot"))) {
+                space.observe("write-pointer", context.getDatabasePath(next.getString("slot")), null);
+            }
             output.write(bytes);
             stateFile.finishWrite(output);
         } catch (Exception error) {
@@ -154,8 +169,6 @@ final class LanSync {
         verifyCurrent(current);
         String active = state.optString("slot");
         File directory = context.getDatabasePath("chronicle.sqlite").getParentFile();
-        File[] abandoned = directory.listFiles(file -> file.getName().matches(SLOT) && !file.getName().equals(active));
-        if (abandoned != null) for (File file : abandoned) SnapshotImport.discard(file);
         if (!state.has("token")) throw new Library.UserError("请先完成局域网配对");
         long begin = SystemClock.elapsedRealtime();
         Http remote = new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
@@ -189,9 +202,32 @@ final class LanSync {
             if (structure.getInt("protocol") != spec.getInt("protocol") || structure.getInt("schema") != spec.getInt("schema")) {
                 throw new IOException("结构版本不兼容");
             }
-            return stage(current, structure.getJSONObject("tables"), digest, remote, path, progress, begin);
+            JSONObject rows = structure.getJSONObject("tables");
+            space.observe("before-prune", null, null);
+            File[] abandoned = directory.listFiles(file -> file.getName().matches(SLOT) && !file.getName().equals(active));
+            if (abandoned != null) for (File file : abandoned) SnapshotImport.discard(file);
+            checkStagingSpace(directory, expected, rows.getJSONArray("images"));
+            return stage(current, rows, digest, remote, path, progress, begin);
+        } catch (SQLiteFullException error) {
+            throw new Library.UserError("手机存储空间不足，无法写入暂存资料库。请释放空间后重试。");
         } finally {
             try { remote.json("DELETE", path, null); } catch (Exception ignored) {}
+        }
+    }
+
+    private void checkStagingSpace(File directory, int structureBytes, JSONArray images) throws Exception {
+        long payload = structureBytes;
+        for (int i = 0; i < images.length(); i++) {
+            int size = images.getJSONArray(i).getInt(2);
+            if (size < 1 || size > spec.getInt("imageBytes")) throw new IOException("无效图片大小");
+            payload += size;
+        }
+        // Checkpoint can briefly hold both database pages and WAL frames.
+        long required = 2 * payload + 4L * 1024 * 1024;
+        long available = space.available(directory);
+        if (available < required) {
+            throw new Library.UserError("手机存储空间不足：暂存估计需要 " + required
+                    + " 字节，可用 " + available + " 字节。请释放空间后重试。");
         }
     }
 
@@ -207,6 +243,7 @@ final class LanSync {
                 SQLiteDatabase db = staging.getWritableDatabase();
                 db.beginTransaction();
                 try {
+                    space.observe("staging-open", file, db);
                     db.execSQL("PRAGMA defer_foreign_keys=ON");
                     db.execSQL("DELETE FROM library");
                     for (Iterator<String> order = tables.keys(); order.hasNext();) {
@@ -233,11 +270,19 @@ final class LanSync {
                             db.insertOrThrow(table, null, values);
                         }
                     }
+                    space.observe("before-transaction-end", file, db);
                     db.setTransactionSuccessful();
-                } finally { db.endTransaction(); }
+                } catch (Exception | Error failure) {
+                    // SQLITE_FULL may already have rolled back the native transaction.
+                    try { db.endTransaction(); } catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+                    throw failure;
+                }
+                db.endTransaction();
+                space.observe("after-transaction-end", file, db);
                 staging.checkpointAndClose();
             }
             SnapshotImport.removeEmptySidecars(file);
+            space.observe("after-checkpoint", file, null);
             try (SQLiteDatabase normalizer = SQLiteDatabase.openDatabase(file.getAbsolutePath(), null,
                     SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.NO_LOCALIZED_COLLATORS, ignored -> {})) {
                 if (!"delete".equals(Library.scalar(normalizer, "PRAGMA journal_mode=DELETE"))) throw new IOException("临时库仍有 WAL");

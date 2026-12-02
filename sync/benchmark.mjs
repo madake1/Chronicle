@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { crc32, deflateSync, gunzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 import { openLibrary } from '../personal-library.mjs';
 import { validatePersonalLibrary } from '../personal-maintenance.mjs';
 import { knowledgeDocument, personalStore } from '../personal-store.mjs';
@@ -15,22 +15,7 @@ import { generateSnapshot } from '../android/synthetic-snapshot.mjs';
 import { digest, snapshot, spec } from './snapshot.mjs';
 import { startSync } from './server.mjs';
 
-function png() {
-  const size = 512, width = size * 4 + 1;
-  const pixels = randomBytes(size * width);
-  for (let i = 0; i < pixels.length; i += width) pixels[i] = 0;
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(size); header.writeUInt32BE(size, 4);
-  header[8] = 8; header[9] = 6;
-  const chunk = (type, data) => {
-    const content = Buffer.concat([Buffer.from(type), data]);
-    const size = Buffer.alloc(4), checksum = Buffer.alloc(4);
-    size.writeUInt32BE(data.length); checksum.writeUInt32BE(crc32(content));
-    return Buffer.concat([size, content, checksum]);
-  };
-  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'), chunk('IHDR',header),
-    chunk('IDAT',deflateSync(pixels)), chunk('IEND',Buffer.alloc(0))]);
-}
+import { syntheticPng } from './synthetic-png.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'chronicle-lan-bench-'));
 const source = join(root, 'desktop.sqlite'), active = join(root, 'mobile.sqlite'), staging = join(root, 'staging.sqlite');
@@ -41,7 +26,7 @@ try {
   const store = personalStore(desktop);
   const owner = knowledgeDocument(ids.note);
   const photos = [];
-  function attach() { photos.push(store.uploadDocumentImage(owner, png(), 'image/png')); }
+  function attach() { photos.push(store.uploadDocumentImage(owner, syntheticPng(512), 'image/png')); }
   function write(text, images = photos) {
     const state = store.readKnowledge();
     store.writeKnowledge(state, { id: ids.note, revision: randomBytes(32).toString('hex'), source: {
@@ -184,9 +169,9 @@ try {
   assert.equal(digest(await readFile(active)), original);
   await sync('retry after abort');
   // Hash damage is rejected by the actual HTTP image route.
-  const bad = store.uploadDocumentImage(owner,png(),'image/png');
+  const bad = store.uploadDocumentImage(owner,syntheticPng(512),'image/png');
   write('源图损坏场景',[bad]);
-  desktop.prepare('UPDATE images SET bytes=? WHERE id=?').run(png(),bad.attachmentId);
+  desktop.prepare('UPDATE images SET bytes=? WHERE id=?').run(syntheticPng(512),bad.attachmentId);
   const manifest = parse(await call('POST','/v1/snapshot',{ protocol:1, library, current:known }));
   const structurePath = '/v1/snapshot/'+manifest.session+'/structure';
   assert.deepEqual((await call('GET',structurePath)).bytes,(await call('GET',structurePath)).bytes);

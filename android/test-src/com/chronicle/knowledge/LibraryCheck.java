@@ -7,7 +7,9 @@ import android.content.ContextWrapper;
 import android.os.Bundle;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import android.database.sqlite.SQLiteDatabase;
 import java.io.File;
+import java.io.IOException;
 import java.util.UUID;
 
 public final class LibraryCheck extends Instrumentation {
@@ -54,6 +56,7 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
+        if (operation.startsWith("space-")) return verifySpace(context, directory, operation);
         LanSync sync = new LanSync(context);
         if (operation.equals("pair") || operation.equals("bad-pin") || operation.equals("bad-code")) {
             JSONObject input = new JSONObject().put("address", arguments.getString("address"))
@@ -143,6 +146,105 @@ public final class LibraryCheck extends Instrumentation {
                 return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
             }
         }
+    }
+
+    private JSONObject verifySpace(Context context, File directory, String operation) throws Exception {
+        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated space QA package required");
+        JSONArray samples = new JSONArray();
+        String oldSlot = slot(directory);
+        JSONObject oldState = storedState(directory);
+        String oldDigest = oldState.optString("digest");
+        LanSync sync = new LanSync(context, new LanSync.SpaceProbe() {
+            @Override public long available(File path) {
+                return operation.equals("space-preflight") ? 1 : path.getUsableSpace();
+            }
+            @Override public void observe(String phase, File staging, SQLiteDatabase database) throws IOException {
+                try {
+                    samples.put(spaceSample(directory, phase, oldSlot, staging));
+                } catch (Exception error) {
+                    throw new IOException(error);
+                }
+                if (phase.equals("staging-open") && operation.equals("space-sqlite-full")) {
+                    database.setMaximumSize(1024 * 1024);
+                }
+                if (phase.equals("write-pointer") && operation.equals("space-pointer-full")) {
+                    throw new IOException("injected ENOSPC during pointer write");
+                }
+            }
+        });
+        if (operation.equals("space-pair")) {
+            return sync.pair(new JSONObject().put("address", arguments.getString("address"))
+                    .put("port", Integer.parseInt(arguments.getString("port")))
+                    .put("pin", arguments.getString("pin")).put("code", arguments.getString("code")))
+                    .put("case", operation);
+        }
+        boolean success = operation.equals("space-sync");
+        JSONObject report = new JSONObject().put("case", operation).put("samples", samples);
+        try (Library old = sync.openActive()) {
+            samples.put(spaceSample(directory, "entry", oldSlot, null));
+            String previousContent = old.list().getJSONArray("notes").optJSONObject(0) == null ? "" :
+                    old.list().getJSONArray("notes").getJSONObject(0).getString("text");
+            try (LanSync.Pending pending = sync.prepare(old, ignored -> {})) {
+                check(pending != null, "expected changed snapshot");
+                samples.put(spaceSample(directory, "before-switch", oldSlot, pending.snapshot.file));
+                try (Library next = sync.commit(old, pending)) {
+                    check(success, "expected injected failure");
+                    samples.put(spaceSample(directory, "after-switch", slot(directory), null));
+                    check(!oldDigest.equals(storedState(directory).optString("digest")), "snapshot revision did not advance");
+                    return deviceContents(next, sync.status()).put("space", report);
+                }
+            } catch (Library.UserError error) {
+                check(operation.equals("space-preflight") && error.getMessage().contains("可用 1 字节")
+                        || operation.equals("space-sqlite-full") && error.getMessage().contains("无法写入暂存资料库"),
+                        "unexpected disk rejection: " + error.getMessage());
+            } catch (IOException error) {
+                check(operation.equals("space-pointer-full") && error.getMessage().contains("injected ENOSPC"),
+                        "unexpected storage failure: " + error.getMessage());
+            }
+            check(slot(directory).equals(oldSlot), "old pointer changed after failure");
+            check(storedState(directory).toString().equals(oldState.toString()), "old persistent state changed");
+            check(!new File(directory, "lan-sync.json.new").exists(), "pointer temp leaked");
+            samples.put(spaceSample(directory, "after-failure", oldSlot, null));
+            check(samples.getJSONObject(samples.length() - 1).getJSONObject("retained").getLong("main") == 0,
+                    "failed candidate leaked");
+            LanSync reopened = new LanSync(context);
+            try (Library active = reopened.openActive()) {
+                check(active.list().getJSONArray("notes").getJSONObject(0).getString("text").equals(previousContent),
+                        "old content changed after failure");
+                return deviceContents(active, reopened.status()).put("space", report);
+            }
+        }
+    }
+
+    private static JSONObject storedState(File directory) throws Exception {
+        File file = new File(directory, "lan-sync.json");
+        return file.exists() ? new JSONObject(new String(new android.util.AtomicFile(file).readFully(),
+                java.nio.charset.StandardCharsets.UTF_8)) : new JSONObject();
+    }
+
+    private static String slot(File directory) throws Exception {
+        return storedState(directory).optString("slot", "chronicle.sqlite");
+    }
+
+    private static JSONObject spaceSample(File directory, String phase, String active, File staging) throws Exception {
+        File[] retained = directory.listFiles(file -> file.getName().matches("chronicle-sync-[a-f0-9-]{36}\\.sqlite")
+                && !file.getName().equals(active) && !file.equals(staging));
+        check(retained != null, "list isolated SQLite files");
+        return new JSONObject().put("phase", phase).put("staging", sizes(staging == null ? new File[0] : new File[]{staging}))
+                .put("active", sizes(new File[]{new File(directory, active)})).put("retained", sizes(retained))
+                .put("legacy", sizes(active.equals("chronicle.sqlite") ? new File[0] : new File[]{new File(directory, "chronicle.sqlite")}));
+    }
+
+    private static JSONObject sizes(File[] files) throws Exception {
+        JSONObject sizes = new JSONObject();
+        String[] suffixes = {"", "-wal", "-shm", "-journal"};
+        String[] names = {"main", "wal", "shm", "journal"};
+        for (int i = 0; i < suffixes.length; i++) {
+            long bytes = 0;
+            for (File file : files) bytes += new File(file + suffixes[i]).length();
+            sizes.put(names[i], bytes);
+        }
+        return sizes;
     }
 
     private void pause(String point) {

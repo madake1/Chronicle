@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$Keystore,
     [string]$Alias = 'chronicle-android',
-    [switch]$Instrumentation
+    [switch]$Instrumentation,
+    [switch]$DiskQa,
+    [string]$OutputRoot = (Join-Path $PSScriptRoot 'build')
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -23,7 +25,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve Git commit.' }
     $short = $commit.Substring(0, 12)
     $buildId = [guid]::NewGuid().ToString('N').Substring(0, 8)
-    $output = Join-Path $PSScriptRoot "build/$short-$buildId"
+    $output = Join-Path $OutputRoot "$short-$buildId"
     $assets = Join-Path $output 'assets'
     $classes = Join-Path $output 'classes'
     $dex = Join-Path $output 'dex'
@@ -34,10 +36,14 @@ try {
     $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.java' -Recurse | ForEach-Object FullName)
     $manifest = Join-Path $PSScriptRoot 'AndroidManifest.xml'
     $variant = 'Android'
-    if ($Instrumentation) {
+    if ($Instrumentation -or $DiskQa) {
         $sources += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'test-src') -Filter '*.java' -Recurse | ForEach-Object FullName)
         $manifest = Join-Path $PSScriptRoot 'TestManifest.xml'
         $variant = 'Android-test'
+    }
+    if ($DiskQa) {
+        $manifest = Join-Path $PSScriptRoot 'DiskQaManifest.xml'
+        $variant = 'Android-diskqa'
     }
     Run-Tool (Join-Path $jdk 'javac.exe') (@('--release','17','-encoding','UTF-8','-classpath',$platform,'-d',$classes) + $sources)
     $classesJar = Join-Path $output 'classes.jar'
