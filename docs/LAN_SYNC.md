@@ -66,7 +66,7 @@ adb shell am instrument --user 0 -w com.chronicle.knowledge.test/com.chronicle.k
 adb shell am instrument --user 0 -w -e lab <合成测试目录标识> -e lanCase unchanged com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
 ```
 
-这些是原生层实测，覆盖真实 TLS、SQLite 读写和故障恢复。它们没有调用生产 WebView、JavaScript Bridge 或 ProseMirror 前台校验。之前的桌面 Edge 测试使用模拟桥覆盖草稿提示、同步入口和字节显示。手机三栏视觉、前台草稿保护及完整 WebView → Bridge → 原生链路仍待单独实测。
+这些是原生层实测，覆盖真实 TLS、SQLite 读写和故障恢复。此前桌面 Edge 测试使用模拟桥覆盖草稿提示、同步入口和字节显示。后续手机前台测试走了实际 WebView、JavaScript Bridge 和原生层，验证首次与重复同步、正文更新、图片新增及复用与删除、离线阅读、非空库保护、错误指纹、撤销与重新配对。用户还验证了草稿离开提示、取消后内容保留，以及从时间轴打开合成跨纪元作品。断线和强停恢复以原生实测为验收依据。
 
 下表是实机 HTTP 请求体和响应体流量，不含握手和头。暂存为校验后、切换前的 SQLite 主文件大小，不含 WAL 峰值、旧副本和系统缓存。合成首库有一张小图，新增图约 1 MiB。每次校验 SQLite 完整性及外键。
 
@@ -84,3 +84,9 @@ adb shell am instrument --user 0 -w -e lab <合成测试目录标识> -e lanCase
 正确证书配对、错误证书、实际过期配对码、撤销设备、未同步合成知识和有本地修改的副本均按预期处理。切换前仅强停 Chronicle，重启读到旧副本，重试后读到新版。下载过程中在手机收到摘要后关闭 Windows 测试服务，手机保留旧副本，服务停止期间仍可读，恢复服务后重试成功。设备 Wi-Fi 开关未改动。实机核对 11 部作品、1 条知识、2 个标签、跨纪元标注、作品笔记和图片以及专题引用。原生测试曾因 `Files.writeString` 在此设备运行时缺失而崩溃，改用 `Files.write` 并重新覆盖安装测试 APK 后通过。候选主 APK 没有这处测试代码。
 
 V9.2 稳定入口和 SQLite 迁移保持原样。正式资料接入和 APK 发布另经授权。同步以后仍用唯一权威库。手机待提交操作、幂等回执及冲突处理另立需求。
+
+### Android 暂存空间实测
+
+机主用户下的独立 `com.chronicle.knowledge.diskqa` 测试包通过家庭 Wi-Fi 首次同步合成库。测试包复用生产同步与 SQLite 代码，在事务结束前后和 checkpoint 后读取暂存主文件、WAL、SHM 及回滚日志的逻辑大小。三个测量点的合计分别为 247,016 B、407,696 B 和 196,608 B。最高观测值出现在事务提交后、checkpoint 前，其中主文件 4,096 B、WAL 370,832 B、SHM 32,768 B。该值排除旧库及文件系统块分配开销，未覆盖大图场景的暂存峰值。
+
+该次同步请求体 78 B、响应体 1,687 B、耗时 402 ms。同步后原生读取核对了 11 部作品、1 条知识、2 个标签、1 张图片和 1 条专题引用。测量在独立应用进程内运行，未使用原 Chronicle 或界面测试版的数据目录。
