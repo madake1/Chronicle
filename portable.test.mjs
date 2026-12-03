@@ -39,7 +39,7 @@ test('便携启动、模式隔离、同库独占、停止和崩溃恢复', { tim
   let verifiedPid;
   try {
     for (const name of ['server.mjs', 'personal-library.mjs', 'personal-store.mjs', 'personal-document.mjs', 'personal-document-schema.mjs', 'runtime-config.mjs', 'portable-launch.mjs', 'atomic-write.mjs', 'knowledge.mjs','topics.mjs', 'spacetime.mjs',
-      'note-files.mjs', 'note-storage.mjs', 'atlas-sources.mjs', 'fixtures.json', 'public/experience.mjs', 'public/index.html']) {
+      'note-files.mjs', 'note-storage.mjs', 'atlas-sources.mjs', 'fixtures.json', 'public/experience.mjs', 'public/spacetime-projection.mjs', 'public/index.html']) {
       await cp(new URL(name, import.meta.url), join(app, name));
     }
     await symlink(fileURLToPath(new URL('node_modules', import.meta.url)), join(app, 'node_modules'), 'junction');

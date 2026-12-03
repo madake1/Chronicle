@@ -4,9 +4,10 @@ import { open, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 
 const applicationId = 0x4348524e;
-export const librarySchemaVersion = 2;
+export const mobileSchemaVersion = 2;
+export const librarySchemaVersion = 3;
 
-const migrations = [`
+export const libraryMigrations = [`
   CREATE TABLE library (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     mode TEXT NOT NULL CHECK (mode IN ('formal', 'development', 'demo')),
@@ -103,6 +104,19 @@ const migrations = [`
 `,
 `
   UPDATE documents SET format_version = 2 WHERE format_version = 1;
+`, `
+  CREATE TABLE sync_authority (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    library_id TEXT NOT NULL UNIQUE,
+    write_paused INTEGER NOT NULL CHECK (write_paused IN (0, 1))
+  ) STRICT;
+  CREATE TABLE sync_create_receipts (
+    library_id TEXT NOT NULL REFERENCES sync_authority(library_id),
+    op_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    receipt TEXT NOT NULL CHECK (json_valid(receipt)),
+    PRIMARY KEY (library_id, op_id)
+  ) STRICT, WITHOUT ROWID;
 `];
 
 export function transaction(db, action) {
@@ -113,7 +127,7 @@ export function transaction(db, action) {
     db.exec('COMMIT');
     return result;
   } catch (error) {
-    db.exec('ROLLBACK');
+    if (db.isTransaction) db.exec('ROLLBACK');
     throw error;
   }
 }
@@ -127,9 +141,9 @@ function prepareLibrary(db, mode, initialize) {
   if (!initialize && db.prepare('SELECT mode FROM library WHERE singleton = 1').get()?.mode !== mode) {
     throw new Error('Chronicle 资料库运行模式不匹配');
   }
-  for (let next = version; next < migrations.length; next++) {
+  for (let next = version; next < mobileSchemaVersion; next++) {
     transaction(db, () => {
-      db.exec(migrations[next]);
+      db.exec(libraryMigrations[next]);
       if (next === 0) {
         db.prepare('INSERT INTO library (singleton, mode) VALUES (1, ?)').run(mode);
         db.exec(`PRAGMA application_id = ${applicationId}`);
@@ -137,6 +151,33 @@ function prepareLibrary(db, mode, initialize) {
       db.exec(`PRAGMA user_version = ${next + 1}`);
     });
   }
+}
+
+export function syncAuthority(db) {
+  if (db.prepare('PRAGMA user_version').get().user_version < librarySchemaVersion) return null;
+  const row = db.prepare('SELECT library_id, write_paused FROM sync_authority WHERE singleton = 1').get();
+  if (!row) throw new Error('同步资料库身份缺失');
+  return row;
+}
+
+export async function enableSyncAuthority(db, { library, backupPath, paused = false, validate = checkLibrary }) {
+  const existing = syncAuthority(db);
+  if (existing) {
+    if (library !== existing.library_id) throw new Error('配对状态属于其他资料库');
+    if (paused) transaction(db, () => db.exec('UPDATE sync_authority SET write_paused = 1'));
+    return;
+  }
+  if (!/^[a-f0-9-]{36}$/.test(library) || !backupPath ||
+      db.prepare('SELECT mode FROM library WHERE singleton = 1').get()?.mode !== 'formal') {
+    throw new Error('启用写同步需要正式库身份及迁移前独立备份');
+  }
+  await backupLibrary(db, backupPath, 'formal', validate);
+  transaction(db, () => {
+    db.exec(libraryMigrations[mobileSchemaVersion]);
+    db.prepare('INSERT INTO sync_authority VALUES (1, ?, ?)').run(library, Number(paused));
+    db.exec('PRAGMA user_version = ' + librarySchemaVersion);
+    validate(db);
+  });
 }
 
 // SQLite can create a file implicitly. Reserve new paths exclusively and require existing

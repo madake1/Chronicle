@@ -14,7 +14,7 @@ const empty = { type: 'doc', content: [{ type: 'paragraph' }] };
 const attachmentName = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
 const copyType = 'application/x-chronicle-image+json';
 
-export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, onUpdate = () => {}, onError }) {
+export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, markdownImport = true, onUpdate = () => {}, onError }) {
   const toolbar = document.createElement('div');
   toolbar.className = 'rich-toolbar';
   toolbar.setAttribute('role', 'group');
@@ -185,7 +185,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   const adaptive = [];
   const tableTools = group();
   tableTools.hidden = true;
-  button('导入 Markdown', () => markdownFile.click(), insertMore);
+  if (markdownImport) button('导入 Markdown', () => markdownFile.click(), insertMore);
   const levels = ['一级标题', '二级标题', '三级标题', '四级标题', '五级标题', '六级标题'];
   const paragraph = button('正文', () => editor.chain().focus().setParagraph().run(), style);
   const headings = levels.slice(0, 3).map((label, index) =>

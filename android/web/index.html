@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Chronicle</title>
+  <link rel="stylesheet" href="notes.css">
+  <link rel="stylesheet" href="mobile.css">
+  <script type="module" src="mobile.mjs"></script>
+</head>
+<body>
+  <header class="app-header"><h1 id="page-title">作品库</h1>
+    <button id="sync-quick"><span id="sync-icon" aria-hidden="true">↻</span> <span id="sync-label">同步</span><span id="sync-count" hidden></span></button>
+    <button id="new" aria-label="新增知识" hidden>＋</button>
+    <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
+      <div><button id="sync-open">同步设置</button><button id="backup">导出 SQLite（不含待提交）</button>
+        <button id="backup-outbox" hidden>导出待提交原稿 ZIP</button><button id="import">导入桌面备份</button></div>
+    </details>
+  </header>
+  <main id="content">
+    <p id="status" role="status"></p>
+    <p id="sync-feedback" role="status" hidden></p>
+    <section id="sync" hidden>
+      <button id="sync-back">返回</button>
+      <h2>局域网同步</h2>
+      <p id="sync-info"></p>
+      <p>首次同步只接受空的手机资料库。已有资料可先在菜单导出备份。</p>
+      <label>电脑 IPv4 <input id="sync-address" inputmode="decimal" autocomplete="off"></label>
+      <label>端口 <input id="sync-port" inputmode="numeric" value="4193"></label>
+      <label>电脑显示的证书 SHA-256 <input id="sync-pin" maxlength="95" autocomplete="off"></label>
+      <label>八位配对码 <input id="sync-code" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+      <button id="sync-pair">配对</button><button id="sync-now">仅下载快照</button>
+      <button id="sync-upload" hidden>提交知识并同步</button>
+    </section>
+    <section id="works">
+      <div class="search-row"><input id="work-search" type="search" placeholder="搜索作品…" aria-label="搜索作品">
+        <button id="work-filter">筛选</button></div>
+      <p class="list-summary" id="work-summary"></p>
+      <ul class="catalog" id="work-list"></ul>
+    </section>
+    <section id="work-reader" hidden>
+      <button id="work-back">返回</button><h2 id="work-title"></h2><div id="work-info"></div>
+      <article id="work-note" class="note-preview"></article><div id="work-related"></div>
+    </section>
+    <section id="timeline" hidden>
+      <div class="timeline-tools">
+        <button id="zoom-in" aria-label="放大时间轴">＋</button><button id="zoom-out" aria-label="缩小时间轴">−</button>
+        <button id="zoom-fit">全部年代</button>
+      </div>
+      <p id="year-range"></p>
+      <div id="axis" tabindex="0" aria-label="横向时间轴，可左右拖动或使用方向键"></div>
+      <div id="axis-group"></div><div id="unknown"></div>
+    </section>
+    <section id="catalog" hidden>
+      <div class="search-row"><input id="search" type="search" placeholder="搜索知识…" aria-label="搜索标题、正文或标签">
+        <button id="knowledge-filter">筛选</button></div>
+      <div class="list-summary"><span id="knowledge-summary"></span>
+        <select id="knowledge-sort" aria-label="知识排序"><option value="createdAt">最近创建</option><option value="updatedAt">最近更新</option></select>
+      </div>
+      <ul class="catalog" id="notes"></ul>
+    </section>
+    <dialog id="filters" aria-labelledby="filters-title">
+      <form method="dialog">
+        <h2 id="filters-title">筛选</h2>
+        <div id="filter-fields"></div>
+        <footer><button type="button" id="filter-reset">重置</button><button value="cancel">取消</button><button value="apply" id="filter-apply">应用</button></footer>
+      </form>
+    </dialog>
+    <section id="reader" hidden>
+      <button id="back">返回</button><h2 id="read-title"></h2>
+      <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
+      <footer><button id="remove">删除</button><button id="edit">编辑</button></footer>
+    </section>
+    <section id="draft" hidden>
+      <label>标题（可选）<input id="title" maxlength="180"></label>
+      <div id="editor"></div>
+      <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+      <details><summary>标签</summary><div id="tags"></div>
+        <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
+          <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
+      </details>
+      <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
+    </section>
+  </main>
+  <nav class="bottom-nav" aria-label="主要页面">
+    <button data-page="works" aria-current="page"><span aria-hidden="true">▤</span>作品库</button>
+    <button data-page="timeline"><span aria-hidden="true">◷</span>时间轴</button>
+    <button data-page="catalog"><span aria-hidden="true">▧</span>知识库</button>
+  </nav>
+</body>
+</html>

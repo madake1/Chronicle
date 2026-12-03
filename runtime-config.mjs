@@ -8,6 +8,18 @@ const source = fileURLToPath(new URL('.', import.meta.url));
 export const loopback = '127.0.0.1';
 export const asDirectory = path => pathToFileURL(path.endsWith(sep) ? path : path + sep);
 
+export function createWriteQueue() {
+  let pending = Promise.resolve();
+  return {
+    enqueue(action) {
+      const result = pending.then(action);
+      pending = result.catch(() => {});
+      return result;
+    },
+    idle: () => pending,
+  };
+}
+
 export function configure(env = process.env) {
   const mode = env.CHRONICLE_MODE ?? 'development';
   if (!['formal', 'demo', 'development'].includes(mode)) throw new Error('无效的 Chronicle 运行模式');

@@ -19,6 +19,8 @@
 
 ## Windows 便携构建与使用说明
 
+Windows 和 Android 日常使用、局域网配对、备份恢复及源码归档见 [维护指南](docs/MAINTENANCE.md)。
+
 V9.2.0 为 Windows x64 稳定基线。作品笔记、知识正文、专题简介和文章正文块均使用 Tiptap 与 SQLite 原生 JSON。用户已接受本机验收结果。第二台 Windows 实机验证待有条件时补测，见 [发行说明与验收步骤](docs/V9.2_RELEASE.md)。
 
 解压 Windows x64 程序包到可写目录，双击 `Start-Chronicle.bat`。启动器会验证本机实例，等服务就绪后打开默认浏览器。再次双击会打开正在运行的同一资料库。双击 `Stop-Chronicle.bat` 等待服务写入完成并退出。关浏览器标签页不会停止服务。

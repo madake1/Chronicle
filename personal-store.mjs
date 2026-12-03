@@ -178,6 +178,21 @@ export function personalStore(db) {
     });
   }
 
+  // Caller owns the authority transaction and has validated the attachment manifest.
+  function insertSyncKnowledge({ knowledgeId, title, tagIds, document, images }, revision, now, staged) {
+    if (!db.isTransaction) throw new Error('Sync knowledge insert requires an authority transaction');
+    const owner = knowledgeDocument(knowledgeId);
+    run('INSERT INTO knowledge VALUES (?, ?)', knowledgeId, JSON.stringify({ title: title.trim(), createdAt: now, updatedAt: now }));
+    run('INSERT INTO relation_targets VALUES (?, ?, NULL, NULL)', owner, knowledgeId);
+    tagIds.forEach((id, position) => run('INSERT INTO knowledge_tags VALUES (?, ?, ?)', knowledgeId, id, position));
+    for (const { name, hash, mime } of images) {
+      const bytes = staged.get(hash);
+      if (bytes) run('INSERT INTO images VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING', hash, mime, bytes);
+      run('INSERT INTO draft_images VALUES (?, ?, ?, ?)', owner, name, hash, Date.now() + leaseDuration);
+    }
+    writeDocument(owner, { knowledge: knowledgeId }, document, revision);
+  }
+
   function readTopics({ bodies = false, overviews = false } = {}) {
     return all('SELECT * FROM topics ORDER BY position').map(row => {
       const overview = overviews || bodies ? readStructuredDocument(overviewDocument(row.id)) : null;
@@ -250,7 +265,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote,
+    upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };

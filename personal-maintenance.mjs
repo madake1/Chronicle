@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { access, mkdtemp, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { checkLibrary, backupLibrary, openLibrary, openLibrarySnapshot } from './personal-library.mjs';
+import { checkLibrary, backupLibrary, enableSyncAuthority, openLibrary, openLibrarySnapshot,
+  syncAuthority, transaction } from './personal-library.mjs';
 import { documentFormatVersion } from './personal-document.mjs';
 import { validatePersonalDocument } from './personal-document-schema.mjs';
 import { validateImage } from './note-files.mjs';
@@ -9,6 +10,19 @@ import { locateData, lockData } from './runtime-config.mjs';
 
 export function validatePersonalLibrary(db) {
   checkLibrary(db);
+  const authority = syncAuthority(db);
+  if (authority) {
+    const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+    if (!uuid.test(authority.library_id)) throw new Error('同步资料库身份无效');
+    for (const row of db.prepare('SELECT * FROM sync_create_receipts').iterate()) {
+      const receipt = JSON.parse(row.receipt);
+      if (receipt.libraryId !== row.library_id || receipt.opId !== row.op_id || receipt.hash !== row.payload_hash ||
+          !uuid.test(row.op_id) || !uuid.test(receipt.knowledgeId) || !/^[a-f0-9]{64}$/.test(row.payload_hash) ||
+          (receipt.status === 'committed' ? !/^[a-f0-9]{64}$/.test(receipt.revision) : receipt.status !== 'rejected')) {
+        throw new Error('同步回执格式无效');
+      }
+    }
+  }
   const requireEmpty = (sql, message) => {
     if (db.prepare(sql).get()) throw new Error(message);
   };
@@ -58,8 +72,20 @@ export function validatePersonalLibrary(db) {
 
 export async function savePersonalBackup({ data, mode, destination }) {
   const db = openLibrarySnapshot(join(resolve(data), 'chronicle.sqlite'), mode);
+  const output = resolve(destination);
+  let created = false;
   try {
-    await backupLibrary(db, resolve(destination), mode, validatePersonalLibrary);
+    const authority = syncAuthority(db);
+    await backupLibrary(db, output, mode, validatePersonalLibrary);
+    created = true;
+    if (authority) {
+      const saved = await openLibrary(output, { mode });
+      try { await enableSyncAuthority(saved, { library: authority.library_id, paused: true }); }
+      finally { saved.close(); }
+    }
+  } catch (error) {
+    if (created) await rm(output, { force: true });
+    throw error;
   } finally {
     db.close();
   }
@@ -81,6 +107,8 @@ export async function restorePersonalBackup({ data, mode, source, previous }) {
     if (hasTarget && !previous) throw new Error('恢复现有库前必须指定独立的备份文件');
     staging = await mkdtemp(join(canonical, '.restore-'));
     const candidate = join(staging, 'chronicle.sqlite');
+    const migrationBackup = join(staging, 'pre-migration.sqlite');
+    let currentAuthority;
     const snapshot = openLibrarySnapshot(resolve(source), mode);
     try {
       await backupLibrary(snapshot, candidate, mode, validatePersonalLibrary);
@@ -90,6 +118,7 @@ export async function restorePersonalBackup({ data, mode, source, previous }) {
     if (hasTarget) {
       const current = await openLibrary(target, { mode });
       try {
+        currentAuthority = syncAuthority(current);
         await backupLibrary(current, resolve(previous), mode, validatePersonalLibrary);
       } finally {
         current.close();
@@ -98,12 +127,26 @@ export async function restorePersonalBackup({ data, mode, source, previous }) {
         if (await exists(target + suffix)) throw new Error('资料库仍存在运行日志，请确认旧实例已完全停止');
       }
     }
+    if (mode === 'formal') {
+      const restored = await openLibrary(candidate, { mode });
+      try {
+        const savedAuthority = syncAuthority(restored);
+        if (currentAuthority && savedAuthority && currentAuthority.library_id !== savedAuthority.library_id) {
+          throw new Error('备份属于不同的同步资料库');
+        }
+        const authority = currentAuthority ?? savedAuthority;
+        if (authority) await enableSyncAuthority(restored, {
+          library: authority.library_id, paused: true, backupPath: migrationBackup, validate: validatePersonalLibrary,
+        });
+      } finally { restored.close(); }
+    }
     await rename(candidate, target);
   } finally {
     try {
       if (staging) {
         for (const suffix of ['', '-wal', '-shm', '-journal']) {
           await rm(join(staging, 'chronicle.sqlite' + suffix), { force: true });
+          await rm(join(staging, 'pre-migration.sqlite' + suffix), { force: true });
         }
         await rmdir(staging);
       }
@@ -111,4 +154,17 @@ export async function restorePersonalBackup({ data, mode, source, previous }) {
       await new Promise((done, reject) => guard.close(error => error ? reject(error) : done()));
     }
   }
+}
+
+export async function resumeSyncWrites(data, libraryId) {
+  const { canonical, identity } = await locateData({ data: resolve(data) });
+  const guard = await lockData(identity);
+  try {
+    const db = await openLibrary(join(canonical, 'chronicle.sqlite'), { mode: 'formal' });
+    try {
+      if (syncAuthority(db)?.library_id !== libraryId) throw new Error('同步资料库身份不匹配');
+      validatePersonalLibrary(db);
+      transaction(db, () => db.exec('UPDATE sync_authority SET write_paused = 0'));
+    } finally { db.close(); }
+  } finally { await new Promise((done, reject) => guard.close(error => error ? reject(error) : done())); }
 }
