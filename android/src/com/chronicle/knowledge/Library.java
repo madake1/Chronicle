@@ -213,7 +213,17 @@ final class Library extends SQLiteOpenHelper {
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations);
+        JSONArray topics = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT id, metadata FROM topics ORDER BY position", null)) {
+            while (cursor.moveToNext()) topics.put(new JSONObject(cursor.getString(1)).put("id", cursor.getString(0)));
+        }
+        JSONArray topicReferences = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT DISTINCT topic_id, knowledge_id FROM article_blocks " +
+                "WHERE knowledge_id IS NOT NULL", null)) {
+            while (cursor.moveToNext()) topicReferences.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
+        }
+        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations)
+                .put("topics", topics).put("topicReferences", topicReferences);
     }
 
     JSONObject workNote(String id) throws Exception {

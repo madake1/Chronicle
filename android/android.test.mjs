@@ -15,8 +15,36 @@ import { layoutTimeline } from '../public/timeline-layout.mjs';
 import { formatYear } from '../public/chronology.mjs';
 import { mobileTimelineRows } from './web/timeline.mjs';
 import { generateSnapshot } from './synthetic-snapshot.mjs';
+import { filterKnowledge, matchesText, tagRoot } from './web/catalog.mjs';
 
 const execute = promisify(execFile);
+
+test('mobile catalog combines topic and descendant tags with multilingual offline search', () => {
+  const tags = new Map([
+    ['parent', { id: 'parent', name: '地理' }],
+    ['child', { id: 'child', name: '交通工程', parentId: 'parent' }],
+    ['other', { id: 'other', name: '历史' }],
+  ]);
+  const notes = [
+    { id: 'offline', title: '', text: 'Panama 运河', tagIds: ['child'], queueStatus: 'unknown' },
+    { id: 'canal', title: '巴拿马运河', text: 'Panama 船闸', tagIds: ['child'], createdAt: '2026-12-01' },
+    { id: 'history', title: 'Panama 历史', text: '', tagIds: ['other'], createdAt: '2026-12-02' },
+  ];
+  const memberships = new Map([['canal', [{ id: 'waterways' }]], ['history', [{ id: 'waterways' }]]]);
+  const selected = { tags: new Set(['parent']), topics: new Set() };
+  const search = (query) => filterKnowledge(notes, { query, sort: 'createdAt', selected, tags, memberships }).map(note => note.id);
+  assert.deepEqual(search('  ＰＡＮＡＭＡ 交通 '), ['offline', 'canal']);
+  selected.topics.add('waterways');
+  assert.deepEqual(search('panama'), ['canal']);
+  selected.tags.add('other');
+  assert.deepEqual(search('panama'), ['history', 'canal']);
+  selected.topics.clear();
+  selected.topics.add('');
+  assert.deepEqual(search('运河'), ['offline']);
+  assert.deepEqual(search('不存在'), []);
+  assert.equal(matchesText('', []), true);
+  assert.equal(tagRoot(tags.get('child'), tags), 'parent');
+});
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
 
 test('Android web assets and migrated SQLite fixture round-trip through desktop validation and restore', async () => {
