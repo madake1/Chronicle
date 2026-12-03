@@ -58,7 +58,9 @@ label input:not([type=checkbox]),input[type=search] { display:block; width:100% 
 #sync-feedback button { margin-inline-start:.4rem; padding:.3rem .5rem; font-size:inherit }
 .card-excerpt { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; margin:.25rem 0; color:var(--muted); font-size:.875rem; font-weight:400 }
 .card-excerpt.untitled { color:var(--ink); margin-top:0 }
-.tag-chips { display:flex; flex-wrap:wrap; gap:.3rem; margin:.35rem 0 }
+.card-metadata { display:flex; align-items:baseline; gap:.5rem; margin:.35rem 0 }
+.card-metadata time { flex:none; margin-inline-start:auto; color:var(--muted); font-size:.82rem; font-weight:400; white-space:nowrap }
+.tag-chips { display:flex; flex-wrap:wrap; min-width:0; gap:.3rem }
 .tag-chip { min-width:0; max-width:100%; background:var(--soft); color:var(--accent); padding:.1rem .4rem; border-radius:.45rem; font-size:.75rem; font-weight:500 }
 .tag-chip[data-tone="1"] { background:var(--purple); color:var(--on-purple) }
 .tag-chip[data-tone="2"] { background:var(--green); color:var(--on-green) }

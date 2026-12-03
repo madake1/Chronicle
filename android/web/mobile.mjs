@@ -148,10 +148,20 @@ function knowledgeCard(note) {
     chip.dataset.tone = hash % 4;
     chips.append(chip);
   }
-  if (chips.childElementCount) button.append(chips);
-  const meta = [(note.updatedAt || note.createdAt)?.slice(0, 10),
-    ...(memberships.get(note.id) ?? []).map(topic => topic.title)].filter(Boolean);
-  if (meta.length) button.append(el('small', meta.join(' · ')));
+  const date = (note.updatedAt || note.createdAt)?.slice(0, 10);
+  if (chips.childElementCount || date) {
+    const metadata = el('span');
+    metadata.className = 'card-metadata';
+    if (chips.childElementCount) metadata.append(chips);
+    if (date) {
+      const time = el('time', date);
+      time.dateTime = date;
+      metadata.append(time);
+    }
+    button.append(metadata);
+  }
+  const topicTitles = (memberships.get(note.id) ?? []).map(topic => topic.title).filter(Boolean);
+  if (topicTitles.length) button.append(el('small', topicTitles.join(' · ')));
   if (note.queueStatus) {
     const queue = el('small', queueLabel(note));
     queue.className = 'queue-label';
