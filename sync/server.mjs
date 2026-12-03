@@ -1,11 +1,14 @@
 import { createHash, randomBytes, randomInt, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:https';
-import { readFile, writeFile, rename, realpath, stat } from 'node:fs/promises';
+import { readFile, writeFile, rename, realpath, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { snapshot, spec } from './snapshot.mjs';
+import { enableSyncAuthority, syncAuthority } from '../personal-library.mjs';
+import { validatePersonalLibrary } from '../personal-maintenance.mjs';
+import { createOperations } from './create-operations.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const hex = /^[a-f0-9]{64}$/;
@@ -22,23 +25,27 @@ function send(res, status, body, type) {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(body);
 }
-async function input(req) {
+async function input(req, limit = 1024) {
   if (req.headers['content-type'] !== 'application/json') throw new Error('invalid request');
   const chunks = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 1024) throw new Error('request too large');
+    if (size > limit) {
+      req.resume();
+      throw new Error('request too large');
+    }
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks));
 }
 
 export async function startSync({ file, address, port, cert, key, state, persist = async () => {},
-  allowPeer, now = Date.now }) {
+  allowPeer, now = Date.now, authority, observeRequest = () => {}, dropResponse = () => false }) {
   let pairing, writing = Promise.resolve();
   const original = await fileIdentity(file);
   if (state.fileIdentity && state.fileIdentity !== original) throw new Error('Database identity changed');
+  const operations = authority && await createOperations({ ...authority, now });
   const sessions = new Map();
   const clear = id => {
     sessions.get(id)?.snapshot.close();
@@ -78,6 +85,15 @@ export async function startSync({ file, address, port, cert, key, state, persist
       const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
       const id = token && state.devices[hash(token)];
       if (!id) return json(res, 401, { error: 'device unauthorized' });
+      observeRequest(req);
+      if (req.destroyed) return;
+      if (operations && req.url.startsWith('/v2/create-operations/')) {
+        if (await fileIdentity(file) !== original) return json(res, 409, { error: 'source identity changed' });
+        const [status, value] = await operations.route(req, id, state.library, () => state.devices[hash(token)] === id, input);
+        if (dropResponse(req, status, value)) return res.destroy();
+        if (!res.destroyed) return json(res, status, value);
+        return;
+      }
       if (req.method === 'POST' && req.url === '/v1/snapshot') {
         const body = await input(req);
         if (body.library !== state.library || body.protocol !== spec.protocol ||
@@ -119,7 +135,8 @@ export async function startSync({ file, address, port, cert, key, state, persist
     }
   });
   server.listen({ host: address, port, exclusive: true });
-  await once(server, 'listening');
+  try { await once(server, 'listening'); }
+  catch (error) { await operations?.close(); throw error; }
   const timer = setInterval(expire, 1000).unref();
   return {
     port: server.address().port,
@@ -132,7 +149,10 @@ export async function startSync({ file, address, port, cert, key, state, persist
       return change(async () => {
         const devices = Object.fromEntries(Object.entries(state.devices).filter(([, device]) => device !== id && id !== 'all'));
         await persist({ ...state, devices });
-        for (const device of Object.values(state.devices)) if (device === id || id === 'all') clear(device);
+        for (const device of Object.values(state.devices)) if (device === id || id === 'all') {
+          clear(device);
+          operations?.revoke(device);
+        }
         state.devices = devices;
       });
     },
@@ -142,29 +162,33 @@ export async function startSync({ file, address, port, cert, key, state, persist
       const closed = once(server, 'close');
       server.close();
       await closed;
+      await operations?.close();
     },
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
+export async function startConfiguredSync(configPath, authority) {
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
   const { address, prefix, port } = config;
   if (!ipv4(address) || !Number.isInteger(port) || port < 1024 || port > 65535 ||
       !Number.isInteger(prefix) || prefix < 16 || prefix > 30) throw new Error('Configure an explicit private IPv4 interface, port and subnet');
   const mask = ~((2 ** (32 - prefix)) - 1);
   const allowPeer = candidate => ipv4(candidate) && (ipNumber(candidate) & mask) === (ipNumber(address) & mask);
-  const file = await realpath(resolve(config.database));
+  const file = await realpath(authority ? authority.file : resolve(config.database));
   const stateFile = resolve(config.state);
   const persist = async value => {
     const next = stateFile + '.' + randomUUID() + '.tmp';
-    await writeFile(next, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
-    await rename(next, stateFile);
+    try {
+      await writeFile(next, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+      await rename(next, stateFile);
+    } finally { await rm(next, { force: true }); }
   };
   let state;
   try { state = JSON.parse(await readFile(stateFile, 'utf8')); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    state = { file, fileIdentity: await fileIdentity(file), library: randomUUID(), devices: {} };
+    state = { file, fileIdentity: await fileIdentity(file),
+      library: (authority && syncAuthority(authority.db)?.library_id) ?? randomUUID(), devices: {} };
     await persist(state);
   }
   if (state.file !== file) throw new Error('Pairing state belongs to another database path');
@@ -172,17 +196,43 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const [cert, key] = await Promise.all([readFile(config.certificate), readFile(config.key)]);
   const certificate = new X509Certificate(cert);
   if (!certificate.checkIP(address)) throw new Error('TLS certificate must contain the selected LAN IP address');
-  const service = await startSync({ file, address, port, cert, key, state, persist, allowPeer });
+  if (authority) {
+    const existing = syncAuthority(authority.db);
+    const identity = await fileIdentity(file);
+    if (existing && existing.library_id !== state.library ||
+        state.fileIdentity !== identity && !existing?.write_paused) throw new Error('权威库身份变化，请核对恢复状态');
+    await enableSyncAuthority(authority.db, { library: state.library,
+      backupPath: config.migrationBackup && resolve(config.migrationBackup), validate: validatePersonalLibrary });
+    if (state.fileIdentity !== identity) {
+      state.fileIdentity = identity;
+      await persist(state);
+    }
+  }
+  const service = await startSync({ file, address, port, cert, key, state, persist, allowPeer, authority });
   console.log('TLS ' + address + ':' + port);
   console.log('SHA-256 ' + hash(certificate.raw));
   console.log('pair | devices | revoke <id|all> | quit');
+  return service;
+}
+
+export function syncConsole(service, close) {
   const command = createInterface({ input: process.stdin, terminal: false });
-  for await (const line of command) {
-    const [operation, id] = line.trim().split(/\s+/);
-    if (operation === 'quit') { command.close(); break; }
-    if (operation === 'pair') console.log('一次性配对码（五分钟） ' + service.pair());
-    if (operation === 'devices') console.log(service.devices().join('\n'));
-    if (operation === 'revoke' && id) await service.revoke(id);
-  }
-  await service.close();
+  void (async () => {
+    for await (const line of command) {
+      const [operation, id] = line.trim().split(/\s+/);
+      if (operation === 'quit') break;
+      if (operation === 'pair') console.log('一次性配对码（五分钟） ' + service.pair());
+      if (operation === 'devices') console.log(service.devices().join('\n'));
+      if (operation === 'revoke' && id) await service.revoke(id);
+    }
+  })().catch(() => { console.error('LAN 控制台操作失败'); }).finally(() => {
+    command.close();
+    close();
+  });
+  return command;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const service = await startConfiguredSync(process.argv[2]);
+  syncConsole(service, () => void service.close());
 }

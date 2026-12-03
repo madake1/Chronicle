@@ -56,6 +56,7 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
+        if (operation.startsWith("outbox-")) return verifyOutbox(context, operation);
         if (operation.startsWith("space-")) return verifySpace(context, directory, operation);
         LanSync sync = new LanSync(context);
         if (operation.equals("pair") || operation.equals("bad-pin") || operation.equals("bad-code")) {
@@ -145,6 +146,114 @@ public final class LibraryCheck extends Instrumentation {
                 if (!operation.equals("connection-loss")) throw error;
                 return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
             }
+        }
+    }
+
+    private JSONObject verifyOutbox(Context context, String operation) throws Exception {
+        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated outbox QA package required");
+        LanSync sync = new LanSync(context);
+        String library = sync.libraryId();
+        try (Outbox outbox = new Outbox(context); Library old = sync.openActive()) {
+            String id = arguments.getString("knowledgeId");
+            String tag = arguments.getString("tag");
+            if (operation.equals("outbox-save") || operation.equals("outbox-fix") || operation.equals("outbox-delete-test")) {
+                outbox.beginEdit(library, id);
+                JSONArray body = new JSONArray().put(new JSONObject().put("type", "text").put("text", "Synthetic offline note"));
+                for (String key : new String[]{"fixtureImage", "newImage"}) {
+                    String data = arguments.getString(key);
+                    if (data != null) {
+                        JSONObject asset = outbox.upload(library, new JSONObject().put("id", id)
+                                .put("mime", "image/png").put("data", data)).put("src", JSONObject.NULL);
+                        body.put(new JSONObject().put("type", "image").put("attrs", asset));
+                    }
+                }
+                JSONObject document = new JSONObject().put("type", "doc").put("content", new JSONArray()
+                        .put(new JSONObject().put("type", "paragraph").put("content", body)));
+                JSONObject draft = new JSONObject().put("id", id).put("title", "Synthetic outbox")
+                        .put("tagIds", tag == null ? new JSONArray() : new JSONArray().put(tag)).put("document", document);
+                outbox.save(library, draft);
+                if (operation.equals("outbox-delete-test")) {
+                    String first = outbox.find(library, id).op();
+                    outbox.beginEdit(library, id);
+                    outbox.save(library, draft.put("title", "Synthetic revised outbox"));
+                    check(!first.equals(outbox.find(library, id).op()), "local revision not saved");
+                    outbox.delete(library, id);
+                    check(outbox.find(library, id) == null, "local delete did not clear draft");
+                    return new JSONObject().put("deleted", true);
+                }
+            }
+            Outbox.Item before = outbox.find(library, id);
+            if (operation.equals("outbox-lock")) {
+                check(before != null && before.status().equals("unknown"), "operation is not frozen after restart");
+                try {
+                    outbox.beginEdit(library, id);
+                    throw new AssertionError("frozen operation editable");
+                } catch (Library.UserError expected) {}
+                try {
+                    outbox.delete(library, id);
+                    throw new AssertionError("frozen operation deletable");
+                } catch (Library.UserError expected) {}
+            }
+            if (operation.equals("outbox-upload")) {
+                sync.upload(outbox, ignored -> {});
+            }
+            if (operation.equals("outbox-expect-upload-error")) {
+                try {
+                    sync.upload(outbox, ignored -> {});
+                    throw new AssertionError("injected upload failure not observed");
+                } catch (IOException | Library.UserError expected) {}
+            }
+            if (operation.equals("outbox-download-failure")) {
+                sync.upload(outbox, ignored -> {});
+                try (LanSync.Pending pending = sync.prepare(old, ignored -> {})) {
+                    throw new AssertionError("injected download failure not observed");
+                } catch (IOException | Library.UserError expected) {}
+                check(Library.scalar(old.getReadableDatabase(), "SELECT id FROM knowledge WHERE id=?", id) == null,
+                        "failed download replaced old replica");
+            }
+            if (operation.equals("outbox-refresh")) {
+                try (LanSync.Pending pending = sync.prepare(old, ignored -> {})) {
+                    check(pending != null, "expected changed snapshot after upload");
+                    try (Library next = sync.commit(old, pending)) {
+                        check("ok".equals(Library.scalar(next.getReadableDatabase(), "PRAGMA integrity_check")), "new replica integrity");
+                        check(Library.scalar(next.getReadableDatabase(), "PRAGMA foreign_key_check") == null, "new replica foreign keys");
+                        sync.reconcileOutbox(next, outbox);
+                        check(outbox.find(library, id) == null, "installed operation not reconciled");
+                        check(next.get(id).getString("title").equals("Synthetic outbox"), "replica did not contain uploaded knowledge");
+                    }
+                }
+            }
+            Outbox.Item after = outbox.find(library, id);
+            JSONObject result = new JSONObject().put("id", id).put("status", after == null ? "cleared" : after.status());
+            if (after != null) {
+                result.put("op", after.op()).put("hash", after.hash());
+                if (after.receipt() != null) result.put("receipt", new JSONObject(after.receipt()));
+                if (operation.equals("outbox-save")) {
+                    JSONObject view = outbox.view(after);
+                    result.put("images", view.getJSONObject("assets").length());
+                    if (view.getJSONObject("assets").length() > 0) {
+                        String name = view.getJSONObject("assets").keys().next();
+                        check(outbox.image(library, id, name).bytes().length > 0, "offline image not readable");
+                    }
+                    var export = new java.io.ByteArrayOutputStream();
+                    outbox.export(export);
+                    try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(export.toByteArray()))) {
+                        int assets = 0;
+                        boolean original = false;
+                        java.util.zip.ZipEntry entry;
+                        while ((entry = zip.getNextEntry()) != null) {
+                            if (entry.getName().equals("operations/" + after.op() + ".json")) {
+                                JSONObject exported = new JSONObject(new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                                check(after.payload().equals(exported.getString("payload")), "export changed frozen payload");
+                                original = true;
+                            }
+                            if (entry.getName().startsWith("images/")) assets++;
+                        }
+                        check(original && assets >= view.getJSONObject("assets").length(), "outbox export incomplete");
+                    }
+                }
+            }
+            return result;
         }
     }
 

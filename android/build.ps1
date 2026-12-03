@@ -3,6 +3,7 @@ param(
     [string]$Alias = 'chronicle-android',
     [switch]$Instrumentation,
     [switch]$DiskQa,
+    [switch]$UiQa,
     [string]$OutputRoot = (Join-Path $PSScriptRoot 'build')
 )
 $ErrorActionPreference = 'Stop'
@@ -45,15 +46,27 @@ try {
         $manifest = Join-Path $PSScriptRoot 'DiskQaManifest.xml'
         $variant = 'Android-diskqa'
     }
+    if ($UiQa) {
+        if ($DiskQa -or $Instrumentation) { throw 'UI QA cannot be combined with Instrumentation.' }
+        $manifest = Join-Path $output 'UiQaManifest.xml'
+        $qaManifest = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml')).Replace(
+            'package="com.chronicle.knowledge"', 'package="com.chronicle.knowledge.uiqa"').Replace(
+            'android:label="Chronicle"', 'android:label="Chronicle alpha.4 测试版"').Replace(
+            'android:name=".MainActivity"', 'android:name="com.chronicle.knowledge.MainActivity"')
+        Set-Content -LiteralPath $manifest -Value $qaManifest -Encoding utf8NoBOM
+        $variant = 'Android-uiqa'
+    }
     Run-Tool (Join-Path $jdk 'javac.exe') (@('--release','17','-encoding','UTF-8','-classpath',$platform,'-d',$classes) + $sources)
     $classesJar = Join-Path $output 'classes.jar'
     Run-Tool (Join-Path $jdk 'jar.exe') @('cf',$classesJar,'-C',$classes,'.')
     Run-Tool (Join-Path $sdk 'd8.bat') @('--release','--lib',$platform,'--min-api',"$($version.minSdk)",'--output',$dex,$classesJar)
+    $resources = Join-Path $output 'resources.zip'
+    Run-Tool (Join-Path $sdk 'aapt2.exe') @('compile','--dir',(Join-Path $PSScriptRoot 'res'),'-o',$resources)
     $unsigned = Join-Path $output 'unsigned.apk'
     Run-Tool (Join-Path $sdk 'aapt2.exe') @('link','-o',$unsigned,'-I',$platform,'-A',$assets,
         '--manifest',$manifest,'--min-sdk-version',"$($version.minSdk)",
         '--target-sdk-version',"$($version.targetSdk)",'--version-code',"$($version.versionCode)",
-        '--version-name',$version.versionName)
+        '--version-name',$version.versionName,'-R',$resources)
     Run-Tool (Join-Path $jdk 'jar.exe') @('uf',$unsigned,'-C',$dex,'classes.dex')
     $aligned = Join-Path $output 'aligned.apk'
     Run-Tool (Join-Path $sdk 'zipalign.exe') @('-f','-P','16','4',$unsigned,$aligned)

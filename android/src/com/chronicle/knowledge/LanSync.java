@@ -79,6 +79,7 @@ final class LanSync {
 
     private JSONObject update() throws Exception { return new JSONObject(state.toString()); }
     boolean isReplica() { return state.has("slot"); }
+    String libraryId() { return state.optString("library"); }
 
     Library openActive() throws Exception {
         if (!isReplica()) return Library.open(context);
@@ -166,12 +167,16 @@ final class LanSync {
     }
 
     Pending prepare(Library current, Consumer<String> progress) throws Exception {
+        return prepare(current, null, progress);
+    }
+
+    Pending prepare(Library current, Outbox outbox, Consumer<String> progress) throws Exception {
         verifyCurrent(current);
         String active = state.optString("slot");
         File directory = context.getDatabasePath("chronicle.sqlite").getParentFile();
-        if (!state.has("token")) throw new Library.UserError("请先完成局域网配对");
         long begin = SystemClock.elapsedRealtime();
-        Http remote = new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
+        Http remote = connected();
+        if (outbox != null) upload(outbox, progress, remote);
         String known = state.optString("digest", null);
         JSONObject answer = remote.json("POST", "/v1/snapshot", new JSONObject()
                 .put("library", state.getString("library")).put("protocol", spec.getInt("protocol"))
@@ -357,6 +362,66 @@ final class LanSync {
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
+    void reconcileOutbox(Library current, Outbox outbox) throws Exception {
+        if (isReplica()) {
+            verifyCurrent(current);
+            outbox.reconcile(libraryId(), current);
+        }
+    }
+
+    void upload(Outbox outbox, Consumer<String> progress) throws Exception {
+        if (!isReplica() || !state.has("token")) return;
+        upload(outbox, progress, connected());
+    }
+
+    private Http connected() throws Exception {
+        if (!state.has("token")) throw new Library.UserError("请先完成局域网配对");
+        return new Http(state.getString("address"), state.getInt("port"), state.getString("pin"), state.getString("token"));
+    }
+
+    private void upload(Outbox outbox, Consumer<String> progress, Http remote) throws Exception {
+        if (!isReplica()) return;
+        String library = libraryId();
+        String base = "/v2/create-operations/";
+        java.util.List<Outbox.Item> items = outbox.items(library);
+        if (items.stream().noneMatch(item -> item.status().equals("draft") || item.status().equals("unknown"))) return;
+        JSONObject capability = remote.json("GET", base + "capabilities", null);
+        if (capability.getInt("version") != 1) throw new IOException("上传协议不兼容");
+        if (capability.getBoolean("paused")) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交知识已保留");
+        for (Outbox.Item item : items) {
+            if (item.status().equals("uploaded") || item.status().equals("rejected")) continue;
+            progress.accept("提交离线新增知识");
+            String path = base + item.op();
+            JSONObject receipt = null;
+            if (item.status().equals("unknown")) receipt = remote.json("GET", path, null).optJSONObject("receipt");
+            if (receipt == null) {
+                outbox.freeze(library, item);
+                JSONObject envelope = new JSONObject().put("payload", item.payload()).put("hash", item.hash());
+                JSONObject prepared = remote.json("POST", base + "prepare", envelope);
+                receipt = prepared.optJSONObject("receipt");
+                if (receipt == null) {
+                    String session = prepared.getString("session");
+                    JSONArray manifest = new JSONObject(item.payload()).getJSONArray("images");
+                    var expected = new java.util.HashSet<String>();
+                    for (int i = 0; i < manifest.length(); i++) expected.add(manifest.getJSONObject(i).getString("hash"));
+                    JSONArray missing = prepared.getJSONArray("missing");
+                    if (!session.matches(SHA) || missing.length() > expected.size()) throw new IOException("附件会话无效");
+                    for (int i = 0; i < missing.length(); i++) {
+                        String hash = missing.getString(i);
+                        if (!expected.remove(hash)) throw new IOException("服务器请求了未授权的附件");
+                        Library.Image image = outbox.bytes(hash);
+                        if (image == null) throw new IOException("待提交附件缺失");
+                        progress.accept("上传缺失图片 " + (i + 1) + "/" + missing.length());
+                        remote.request("PUT", path + "/images/" + hash, image.bytes(), image.mime(), session,
+                                8192, "application/json");
+                    }
+                    receipt = remote.json("POST", path + "/commit", envelope.put("session", session)).getJSONObject("receipt");
+                }
+            }
+            outbox.record(library, item, receipt);
+        }
+    }
+
     private static JSONObject metrics(JSONObject next, Http remote, long begin) throws Exception {
         return next.put("last", System.currentTimeMillis()).put("upload", remote.upload).put("download", remote.download)
                 .put("milliseconds", SystemClock.elapsedRealtime() - begin);
@@ -371,7 +436,7 @@ final class LanSync {
         return Library.hex(digest.digest());
     }
 
-    private static String hash(byte[] data) throws Exception {
+    static String hash(byte[] data) throws Exception {
         return Library.hex(MessageDigest.getInstance("SHA-256").digest(data));
     }
 
@@ -416,6 +481,11 @@ final class LanSync {
         }
 
         byte[] request(String method, String path, JSONObject data, int limit, String type) throws Exception {
+            return request(method, path, data == null ? null : data.toString().getBytes(StandardCharsets.UTF_8),
+                    "application/json", null, limit, type);
+        }
+
+        byte[] request(String method, String path, byte[] bytes, String mime, String session, int limit, String type) throws Exception {
             HttpsURLConnection connection = (HttpsURLConnection)new URL("https", address, port, path)
                     .openConnection(java.net.Proxy.NO_PROXY);
             try {
@@ -426,14 +496,16 @@ final class LanSync {
                 connection.setRequestMethod(method);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
-                if (data != null) {
-                    byte[] bytes = data.toString().getBytes(StandardCharsets.UTF_8);
+                if (session != null) connection.setRequestProperty("X-Chronicle-Upload", session);
+                if (bytes != null) {
                     connection.setDoOutput(true);
                     connection.setFixedLengthStreamingMode(bytes.length);
-                    connection.setRequestProperty("Content-Type", "application/json");
+                    connection.setRequestProperty("Content-Type", mime);
                     try (var output = connection.getOutputStream()) { output.write(bytes); upload += bytes.length; }
                 }
                 int code = connection.getResponseCode();
+                if (code == 423) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交知识已保留");
+                if (code == 404 && path.startsWith("/v2/")) throw new Library.UserError("电脑尚未启用离线上传，待提交知识已保留");
                 if (code != 200 || !type.equals(connection.getContentType())) {
                     throw new Library.UserError("服务器拒绝请求或会话过期（" + code + "）");
                 }

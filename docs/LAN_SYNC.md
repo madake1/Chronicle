@@ -1,5 +1,7 @@
 # 家庭局域网手动同步
 
+当前 V10 日常操作见 [维护指南](MAINTENANCE.md)。本文的协议和实测主要记录 alpha.3 只读阶段；alpha.4 的离线新增、上传与回执见 [alpha.4 设计与验收](LAN_SYNC_ALPHA4_DESIGN.md)。
+
 电脑 Node.js + SQLite 是唯一权威端。手机继续用 Java、WebView 和 SQLite，手动下载完整只读副本。旧版手机本地数据留在原库，初次同步仅接受空库，已有内容时可先导出。测试一律使用合成资料。PR #22 保留研究成果。
 
 ## 结构和一致性
@@ -90,6 +92,21 @@ V9.2 稳定入口和 SQLite 迁移保持原样。正式资料接入和 APK 发�
 机主用户下的独立 `com.chronicle.knowledge.diskqa` 测试包通过家庭 Wi-Fi 首次同步合成库。测试包复用生产同步与 SQLite 代码，在事务结束前后和 checkpoint 后读取暂存主文件、WAL、SHM 及回滚日志的逻辑大小。三个测量点的合计分别为 247,016 B、407,696 B 和 196,608 B。最高观测值出现在事务提交后、checkpoint 前，其中主文件 4,096 B、WAL 370,832 B、SHM 32,768 B。该值排除旧库及文件系统块分配开销，未覆盖大图场景的暂存峰值。
 
 该次同步请求体 78 B、响应体 1,687 B、耗时 402 ms。同步后原生读取核对了 11 部作品、1 条知识、2 个标签、1 张图片和 1 条专题引用。测量在独立应用进程内运行，未使用原 Chronicle 或界面测试版的数据目录。
+
+## alpha.4 同进程 LAN 写入
+
+alpha.4 单独通过 Issue #25 验收。先按上文生成合成库和 IP SAN 证书。合成库文件名使用 `chronicle.sqlite`，资料目录仅放此测试库和 SQLite 自身的运行日志。配置和密钥使用另一个私有目录。LAN JSON 使用上文的 `address`、`prefix`、`port`、`state`、`certificate`、`key`，并增加 `migrationBackup`，指向全新独立的预迁移备份文件。桌面权威文件由 `CHRONICLE_DATA_DIR` 决定。LAN 启动使用以下命令，替换为测试目录和配置。
+
+```powershell
+$env:CHRONICLE_MODE = 'formal'
+$env:CHRONICLE_DATA_DIR = 'C:/path/to/synthetic-data'
+$env:CHRONICLE_LAN_CONFIG = 'C:/path/to/private-qa/config.json'
+node server.mjs
+```
+
+在服务终端输入 `pair`、`devices`、`revoke <id>` 或 `quit`。同进程 LAN 和桌面使用各自的 HTTPS 和 loopback HTTP 端口。旧的 `node sync/server.mjs` 入口仍可提供只读下载。Android 先下载有标签的副本，再在知识库新增原稿。连接页的「提交待提交知识并同步」尝试上传和刷新副本。「下载快照」只刷新副本。结果未确认项锁定原稿，标签失效项可重新选标签后保存。普通 SQLite 导出不含 Outbox，原稿 ZIP 通过独立菜单导出。
+
+正式库备份由 `node scripts/personal-library.mjs backup formal <资料目录> <新备份文件>` 导出。恢复要求先停止权威服务，恢复现有库时额外指定新文件存放恢复前副本。恢复后写同步状态持久暂停；核对旧、新库回执及手机原稿，处理所有结果未知项。确认后停止权威进程，运行 `node scripts/personal-library.mjs resume-sync-after-review formal <资料目录> <库ID>`，再显式启动局域网监听。 [alpha.4 设计与回退限制](LAN_SYNC_ALPHA4_DESIGN.md)
 
 ### 大图暂存与磁盘不足复现
 

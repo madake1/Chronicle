@@ -10,19 +10,22 @@ export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const schema = db => JSON.stringify(db.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY name").all());
 const reference = new DatabaseSync(':memory:');
 const primary = {};
-for (const migration of libraryMigrations) reference.exec(migration);
+const expected = new Map();
+for (const [index, migration] of libraryMigrations.entries()) {
+  reference.exec(migration);
+  if (index + 1 >= spec.schema) expected.set(index + 1, schema(reference));
+}
 for (const name of Object.keys(spec.tables)) {
   primary[name] = reference.prepare('PRAGMA table_info(' + name + ')').all()
     .filter(column => column.pk).sort((a, b) => a.pk - b.pk).map(column => column.name).join(',');
 }
-const expected = schema(reference);
 reference.close();
 
 export function snapshot(file) {
   const db = openLibrarySnapshot(file, 'formal');
   try {
     db.exec('BEGIN');
-    if (db.prepare('PRAGMA user_version').get().user_version !== spec.schema || schema(db) !== expected) {
+    if (schema(db) !== expected.get(db.prepare('PRAGMA user_version').get().user_version)) {
       throw new Error('unsupported sync schema');
     }
     const tables = {};

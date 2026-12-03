@@ -18,7 +18,7 @@ import { personalStore, workDocument } from './personal-store.mjs';
 import { join } from 'node:path';
 import { atlasYears } from './atlas-sources.mjs';
 import { experienceError } from './public/experience.mjs';
-import { asDirectory, configure, locateData, lockData, loopback } from './runtime-config.mjs';
+import { asDirectory, configure, createWriteQueue, locateData, lockData, loopback } from './runtime-config.mjs';
 
 const config = configure();
 let paths;
@@ -82,13 +82,8 @@ for (const name of ['manifest.json', 'chronology.json', 'land.geojson', 'lakes.g
   'comparison--500.geojson', 'comparison-1200.geojson', ...atlasYears.map(year => `year-${year}.geojson`)]) {
   assets.set(`/atlas/data/${name}`, [`../atlas-data/${name}`, 'application/json']);
 }
-let pendingWrite = Promise.resolve();
-
-function queueWrite(action) {
-  const result = pendingWrite.then(action);
-  pendingWrite = result.catch(() => {});
-  return result;
-}
+const writes = createWriteQueue();
+const queueWrite = writes.enqueue;
 
 async function readBody(request, limit) {
   const chunks = [];
@@ -133,6 +128,9 @@ function send(response, status, value) {
 
 let db;
 let store;
+let lan;
+let lanConsole;
+let syncConsole;
 try {
   if (paths.newDirectory) await mkdir(paths.canonical);
   db = await openLibrary(join(paths.canonical, 'chronicle.sqlite'), { mode: config.mode, initialize: paths.newDirectory });
@@ -140,6 +138,14 @@ try {
   if (paths.newDirectory && config.mode === 'demo') {
     const works = JSON.parse(await readFile(new URL('./fixtures.json', import.meta.url), 'utf8'));
     store.writeWorks(works, false);
+  }
+  if (process.env.CHRONICLE_LAN_CONFIG) {
+    if (config.mode !== 'formal') throw new Error('LAN 同步需要正式库模式');
+    const sync = await import('./sync/server.mjs');
+    syncConsole = sync.syncConsole;
+    lan = await sync.startConfiguredSync(process.env.CHRONICLE_LAN_CONFIG, {
+      db, store, queueWrite, file: join(paths.canonical, 'chronicle.sqlite'),
+    });
   }
 } catch (error) {
   db?.close();
@@ -443,8 +449,10 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   try {
+    lanConsole?.close();
+    await lan?.close();
     await new Promise(resolve => server.close(resolve));
-    await pendingWrite;
+    await writes.idle();
     db.close();
     if (stateWritten) await rm(paths.state, { force: true });
   } catch (error) {
@@ -457,7 +465,10 @@ async function stop() {
 
 server.listen({ host: loopback, port: config.port, exclusive: true });
 try { await once(server, 'listening'); }
-catch (error) { throw new Error(`Chronicle 端口 ${config.port} 不可用，未切换到其他端口。`, { cause: error }); }
+catch (error) {
+  await stop();
+  throw new Error(`Chronicle 端口 ${config.port} 不可用，未切换到其他端口。`, { cause: error });
+}
 address = `http://${loopback}:${server.address().port}`;
 allowedOrigins.add(address);
 allowedOrigins.add(`http://localhost:${server.address().port}`);
@@ -472,3 +483,4 @@ if (paths.state) {
 process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
 console.log(`Chronicle · ${address}`);
+if (lan) lanConsole = syncConsole(lan, () => void stop());
