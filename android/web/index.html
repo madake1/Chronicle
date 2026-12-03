@@ -11,15 +11,32 @@
 </head>
 <body>
   <header class="app-header"><h1 id="page-title">作品库</h1>
-    <button id="new" hidden>＋ 新建</button>
+    <button id="sync-quick"><span id="sync-icon" aria-hidden="true">↻</span> <span id="sync-label">同步</span><span id="sync-count" hidden></span></button>
+    <button id="new" aria-label="新增知识" hidden>＋</button>
     <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
-      <div><button id="backup">导出备份</button><button id="import">导入桌面备份</button></div>
+      <div><button id="sync-open">同步设置</button><button id="backup">导出 SQLite（不含待提交）</button>
+        <button id="backup-outbox" hidden>导出待提交原稿 ZIP</button><button id="import">导入桌面备份</button></div>
     </details>
   </header>
   <main id="content">
     <p id="status" role="status"></p>
+    <p id="sync-feedback" role="status" hidden></p>
+    <section id="sync" hidden>
+      <button id="sync-back">返回</button>
+      <h2>局域网同步</h2>
+      <p id="sync-info"></p>
+      <p>首次同步只接受空的手机资料库。已有资料可先在菜单导出备份。</p>
+      <label>电脑 IPv4 <input id="sync-address" inputmode="decimal" autocomplete="off"></label>
+      <label>端口 <input id="sync-port" inputmode="numeric" value="4193"></label>
+      <label>电脑显示的证书 SHA-256 <input id="sync-pin" maxlength="95" autocomplete="off"></label>
+      <label>八位配对码 <input id="sync-code" inputmode="numeric" maxlength="8" autocomplete="off"></label>
+      <button id="sync-pair">配对</button><button id="sync-now">仅下载快照</button>
+      <button id="sync-upload" hidden>提交知识并同步</button>
+    </section>
     <section id="works">
-      <input id="work-search" type="search" placeholder="搜索作品" aria-label="搜索作品">
+      <div class="search-row"><input id="work-search" type="search" placeholder="搜索作品…" aria-label="搜索作品">
+        <button id="work-filter">筛选</button></div>
+      <p class="list-summary" id="work-summary"></p>
       <ul class="catalog" id="work-list"></ul>
     </section>
     <section id="work-reader" hidden>
@@ -36,9 +53,20 @@
       <div id="axis-group"></div><div id="unknown"></div>
     </section>
     <section id="catalog" hidden>
-      <input id="search" type="search" placeholder="搜索标题或正文" aria-label="搜索标题或正文">
+      <div class="search-row"><input id="search" type="search" placeholder="搜索知识…" aria-label="搜索标题、正文或标签">
+        <button id="knowledge-filter">筛选</button></div>
+      <div class="list-summary"><span id="knowledge-summary"></span>
+        <select id="knowledge-sort" aria-label="知识排序"><option value="createdAt">最近创建</option><option value="updatedAt">最近更新</option></select>
+      </div>
       <ul class="catalog" id="notes"></ul>
     </section>
+    <dialog id="filters" aria-labelledby="filters-title">
+      <form method="dialog">
+        <h2 id="filters-title">筛选</h2>
+        <div id="filter-fields"></div>
+        <footer><button type="button" id="filter-reset">重置</button><button value="cancel">取消</button><button value="apply" id="filter-apply">应用</button></footer>
+      </form>
+    </dialog>
     <section id="reader" hidden>
       <button id="back">返回</button><h2 id="read-title"></h2>
       <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
@@ -49,8 +77,8 @@
       <div id="editor"></div>
       <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       <details><summary>标签</summary><div id="tags"></div>
-        <label>新标签<input id="tag-name" maxlength="100"></label>
-        <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button>
+        <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
+          <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
       </details>
       <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
     </section>

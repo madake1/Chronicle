@@ -65,7 +65,7 @@ final class SnapshotImport implements AutoCloseable {
                 StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private static void removeEmptySidecars(File db) throws Exception {
+    static void removeEmptySidecars(File db) throws Exception {
         File wal = new File(db + "-wal");
         File journal = new File(db + "-journal");
         if ((wal.exists() && wal.length() != 0) || journal.exists()) {

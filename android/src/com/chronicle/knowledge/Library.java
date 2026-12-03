@@ -31,6 +31,36 @@ final class Library extends SQLiteOpenHelper {
     private static final long DAY = 86_400_000;
     private static final SecureRandom RANDOM = new SecureRandom();
     private final JSONArray migrations;
+    private SQLiteDatabase replica;
+    private File replicaFile;
+
+    static Library openReplica(Context context, String name) throws Exception {
+        Library reader = open(context, name);
+        reader.replicaFile = context.getDatabasePath(name);
+        try { verify(reader.getReadableDatabase()); }
+        catch (Exception error) { reader.close(); throw error; }
+        return reader;
+    }
+
+    @Override public synchronized SQLiteDatabase getReadableDatabase() {
+        if (replicaFile == null) return super.getReadableDatabase();
+        if (replica == null) replica = SQLiteDatabase.openDatabase(replicaFile.getAbsolutePath(), null,
+                SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, ignored -> {});
+        return replica;
+    }
+
+    @Override public synchronized SQLiteDatabase getWritableDatabase() {
+        if (replicaFile != null) throw new IllegalStateException("同步副本只读");
+        return super.getWritableDatabase();
+    }
+
+    @Override public synchronized void close() {
+        if (replica != null) {
+            replica.close();
+            replica = null;
+        }
+        super.close();
+    }
 
     static Library open(Context context) throws Exception {
         return open(context, "chronicle.sqlite");
@@ -136,7 +166,7 @@ final class Library extends SQLiteOpenHelper {
         }
     }
 
-    private static void text(JSONObject node, StringBuilder buffer) {
+    static void text(JSONObject node, StringBuilder buffer) {
         if (node.has("text")) buffer.append(node.optString("text"));
         JSONArray children = node.optJSONArray("content");
         if (children != null) for (int index = 0; index < children.length(); index++) {
@@ -183,7 +213,17 @@ final class Library extends SQLiteOpenHelper {
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations);
+        JSONArray topics = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT id, metadata FROM topics ORDER BY position", null)) {
+            while (cursor.moveToNext()) topics.put(new JSONObject(cursor.getString(1)).put("id", cursor.getString(0)));
+        }
+        JSONArray topicReferences = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT DISTINCT topic_id, knowledge_id FROM article_blocks " +
+                "WHERE knowledge_id IS NOT NULL", null)) {
+            while (cursor.moveToNext()) topicReferences.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
+        }
+        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations)
+                .put("topics", topics).put("topicReferences", topicReferences);
     }
 
     JSONObject workNote(String id) throws Exception {
@@ -316,6 +356,20 @@ final class Library extends SQLiteOpenHelper {
 
     JSONObject upload(JSONObject input) throws Exception {
         String key = owner(input.getString("id"));
+        Upload image = decodeUpload(input);
+        return transaction(db -> {
+            db.execSQL("INSERT OR IGNORE INTO images VALUES (?, ?, ?)", new Object[]{image.hash, image.mime, image.bytes});
+            db.execSQL("INSERT INTO draft_images VALUES (?, ?, ?, ?)",
+                    new Object[]{key, image.name, image.hash, System.currentTimeMillis() + DAY});
+            return image.response();
+        });
+    }
+
+    record Upload(String name, String hash, String mime, byte[] bytes) {
+        JSONObject response() throws Exception { return new JSONObject().put("name", name).put("attachmentId", hash); }
+    }
+
+    static Upload decodeUpload(JSONObject input) throws Exception {
         String mime = input.getString("mime");
         String ext = switch (mime) {
             case "image/png" -> "png";
@@ -334,12 +388,7 @@ final class Library extends SQLiteOpenHelper {
         require(options.outWidth > 0 && options.outHeight > 0 && mime.equals(options.outMimeType), "图片内容不符合文件类型");
         String hash = hex(MessageDigest.getInstance("SHA-256").digest(bytes));
         String name = UUID.randomUUID() + "." + ext;
-        return transaction(db -> {
-            db.execSQL("INSERT OR IGNORE INTO images VALUES (?, ?, ?)", new Object[]{hash, mime, bytes});
-            db.execSQL("INSERT INTO draft_images VALUES (?, ?, ?, ?)",
-                    new Object[]{key, name, hash, System.currentTimeMillis() + DAY});
-            return new JSONObject().put("name", name).put("attachmentId", hash);
-        });
+        return new Upload(name, hash, mime, bytes);
     }
 
     JSONObject discard(JSONObject input) throws Exception {
@@ -412,6 +461,10 @@ final class Library extends SQLiteOpenHelper {
 
     void closeForImport() throws Exception {
         requireEmpty();
+        checkpointAndClose();
+    }
+
+    void checkpointAndClose() throws Exception {
         try (Cursor cursor = getWritableDatabase().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)) {
             require(cursor.moveToFirst() && cursor.getInt(0) == 0 && cursor.getInt(1) == cursor.getInt(2),
                     "资料库正在使用，请稍后重试");

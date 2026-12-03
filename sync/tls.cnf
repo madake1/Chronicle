@@ -1,0 +1,4 @@
+[req]
+distinguished_name = subject
+
+[subject]

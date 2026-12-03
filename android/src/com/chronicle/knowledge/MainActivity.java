@@ -35,19 +35,32 @@ public final class MainActivity extends Activity {
     private static final int PICK_IMAGE = 1;
     private static final int SAVE_BACKUP = 2;
     private static final int OPEN_BACKUP = 3;
+    private static final int SAVE_OUTBOX = 4;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private static final Object DATA_LOCK = new Object();
     private Library library;
+    private LanSync lanSync;
+    private Outbox outbox;
+    private LanSync.Pending pendingSync;
+    private volatile boolean syncBusy;
     private WebView web;
     private ValueCallback<Uri[]> imagePicker;
-    private boolean backingUp;
-    private boolean importing;
+    private volatile boolean backingUp;
+    private volatile boolean importing;
     private SnapshotImport pendingImport;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         try {
-            library = Library.open(this);
+            lanSync = new LanSync(this);
+            library = lanSync.openActive();
+            outbox = new Outbox(this);
+            if (lanSync.isReplica() && outbox.items(lanSync.libraryId()).stream()
+                    .anyMatch(item -> item.status().equals("uploaded"))) {
+                // A process exit can happen after the pointer was installed and before queue cleanup.
+                // On failure, keep the queue and let the next manual sync retry reconciliation.
+                try { lanSync.reconcileOutbox(library, outbox); } catch (Exception ignored) {}
+            }
         } catch (Exception error) {
             new AlertDialog.Builder(this).setMessage("无法初始化 Chronicle 资料库")
                     .setPositiveButton("关闭", (dialog, which) -> finish()).show();
@@ -124,7 +137,10 @@ public final class MainActivity extends Activity {
                         String[] parts = path.split("/");
                         if (parts.length == 6 && "api".equals(parts[1]) && "assets".equals(parts[4])) {
                             Library.Image image = switch (parts[2]) {
-                                case "knowledge" -> library.image(parts[3], parts[5]);
+                                case "knowledge" -> {
+                                    Library.Image pending = lanSync.isReplica() ? outbox.image(lanSync.libraryId(), parts[3], parts[5]) : null;
+                                    yield pending != null ? pending : library.image(parts[3], parts[5]);
+                                }
                                 case "works" -> library.workImage(parts[3], parts[5]);
                                 default -> null;
                             };
@@ -154,10 +170,42 @@ public final class MainActivity extends Activity {
             synchronized (DATA_LOCK) {
                 try {
                     JSONObject input = new JSONObject(payload);
+                    if (operation.startsWith("outbox") && (!lanSync.isReplica() || syncBusy || importing || backingUp)) {
+                        throw new Library.UserError("待提交资料需要同步副本，且没有其他资料操作");
+                    }
+                    if (java.util.Set.of("save", "tag", "upload", "discard", "delete", "import").contains(operation)
+                            && (syncBusy || lanSync.isReplica())) {
+                        throw new Library.UserError("同步期间或同步副本上禁止编辑");
+                    }
                     JSONObject value = switch (operation) {
-                        case "list" -> library.list();
-                        case "get" -> library.get(input.getString("id"));
+                        case "list" -> listing();
+                        case "get" -> {
+                            String id = input.getString("id");
+                            Outbox.Item pending = lanSync.isReplica() ? outbox.find(lanSync.libraryId(), id) : null;
+                            yield pending == null ? library.get(id) : outbox.view(pending);
+                        }
                         case "workNote" -> library.workNote(input.getString("id"));
+                        case "syncStatus" -> lanSync.status();
+                        case "syncPair", "syncStart", "syncUpload" -> {
+                            if (syncBusy || importing || backingUp) throw new Library.UserError("已有资料操作正在进行");
+                            syncBusy = true;
+                            io.execute(() -> syncAction(operation, input));
+                            yield new JSONObject();
+                        }
+                        case "syncNext" -> pendingSync.snapshot.next(input.getString("after"));
+                        case "syncCommit" -> {
+                            if (pendingSync == null) throw new Library.UserError("没有可安装的同步快照");
+                            try {
+                                library = lanSync.commit(library, pendingSync);
+                                lanSync.reconcileOutbox(library, outbox);
+                            }
+                            finally { clearSync(); }
+                            yield lanSync.status();
+                        }
+                        case "syncCancel" -> {
+                            clearSync();
+                            yield lanSync.status();
+                        }
                         case "import" -> {
                             library.requireEmpty();
                             runOnUiThread(MainActivity.this::chooseImport);
@@ -177,8 +225,26 @@ public final class MainActivity extends Activity {
                         case "discard" -> library.discard(input);
                         case "save" -> library.save(input);
                         case "delete" -> library.wipe(input);
-                        case "backup" -> {
-                            runOnUiThread(MainActivity.this::chooseBackup);
+                        case "outboxBegin" -> {
+                            outbox.beginEdit(lanSync.libraryId(), input.getString("id"));
+                            yield new JSONObject();
+                        }
+                        case "outboxClose" -> {
+                            outbox.stopEdit();
+                            yield new JSONObject();
+                        }
+                        case "outboxSave" -> outbox.save(lanSync.libraryId(), input);
+                        case "outboxUpload" -> outbox.upload(lanSync.libraryId(), input);
+                        case "outboxDiscard" -> {
+                            outbox.discard(input.getString("id"), input.getString("name"));
+                            yield new JSONObject();
+                        }
+                        case "outboxDelete" -> {
+                            outbox.delete(lanSync.libraryId(), input.getString("id"));
+                            yield new JSONObject();
+                        }
+                        case "backup", "outboxBackup" -> {
+                            runOnUiThread(() -> chooseBackup(operation.equals("outboxBackup")));
                             yield new JSONObject();
                         }
                         default -> throw new Library.UserError("无法识别的操作");
@@ -193,8 +259,73 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private JSONObject listing() throws Exception {
+        JSONObject value = library.list();
+        if (!lanSync.isReplica()) return value;
+        var original = value.getJSONArray("notes");
+        var notes = new org.json.JSONArray();
+        var ids = new java.util.HashSet<String>();
+        for (Outbox.Item pending : outbox.items(lanSync.libraryId())) {
+            JSONObject row = outbox.view(pending);
+            row.remove("document");
+            row.remove("images");
+            row.remove("assets");
+            notes.put(row);
+            ids.add(pending.id());
+        }
+        for (int i = 0; i < original.length(); i++) {
+            JSONObject row = original.getJSONObject(i);
+            if (!ids.contains(row.getString("id"))) notes.put(row);
+        }
+        return value.put("notes", notes);
+    }
+
+    private void syncMessage(String name, String value) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript("window." + name + "?.(" + JSONObject.quote(value) + ")", null);
+        });
+    }
+
+    private void syncAction(String operation, JSONObject input) {
+        try {
+            if ("syncPair".equals(operation)) {
+                lanSync.pair(input);
+                syncBusy = false;
+                syncMessage("chronicleSyncResult", "paired");
+                return;
+            }
+            boolean submit = "syncUpload".equals(operation);
+            if (submit) {
+                synchronized (DATA_LOCK) { lanSync.reconcileOutbox(library, outbox); }
+            }
+            LanSync.Pending next = lanSync.prepare(library, submit ? outbox : null,
+                    progress -> syncMessage("chronicleSyncProgress", progress));
+            synchronized (DATA_LOCK) { pendingSync = next; }
+            if (next == null) {
+                synchronized (DATA_LOCK) { lanSync.reconcileOutbox(library, outbox); }
+                syncBusy = false;
+            }
+            syncMessage("chronicleSyncResult", next == null ? "unchanged" : "ready");
+        } catch (Exception error) {
+            syncBusy = false;
+            String message = error instanceof Library.UserError ? error.getMessage() :
+                    error instanceof javax.net.ssl.SSLException ? "服务器证书或地址校验失败，请在电脑上核对指纹" :
+                    error instanceof java.net.SocketTimeoutException ? "连接电脑超时。请确认手机与电脑在同一家庭网络，然后重试。" :
+                    error instanceof java.net.ConnectException || error instanceof java.net.NoRouteToHostException
+                            ? "连不到电脑。请确认电脑端局域网同步服务已启动，然后重试。" :
+                    "同步未完成，请核对网络、剩余空间或协议。原资料仍保留。";
+            syncMessage("chronicleSyncError", message);
+        }
+    }
+
+    private void clearSync() {
+        if (pendingSync != null) pendingSync.close();
+        pendingSync = null;
+        syncBusy = false;
+    }
+
     private void chooseImport() {
-        if (importing || backingUp) return;
+        if (importing || backingUp || syncBusy) return;
         importing = true;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try {
@@ -261,13 +392,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void chooseBackup() {
-        if (backingUp || importing) return;
+    private void chooseBackup(boolean pending) {
+        if (backingUp || importing || syncBusy) return;
         backingUp = true;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/vnd.sqlite3").putExtra(Intent.EXTRA_TITLE, "chronicle-backup.sqlite");
+                .setType(pending ? "application/zip" : "application/vnd.sqlite3")
+                .putExtra(Intent.EXTRA_TITLE, pending ? "chronicle-outbox.zip" : "chronicle-backup.sqlite");
         try {
-            startActivityForResult(intent, SAVE_BACKUP);
+            startActivityForResult(intent, pending ? SAVE_OUTBOX : SAVE_BACKUP);
         } catch (RuntimeException error) {
             backupResult(false);
         }
@@ -282,11 +414,11 @@ public final class MainActivity extends Activity {
             imagePicker = null;
             callback.onReceiveValue(uri == null ? null : new Uri[]{uri});
         }
-        if (request == SAVE_BACKUP) {
+        if (request == SAVE_BACKUP || request == SAVE_OUTBOX) {
             if (uri == null) backingUp = false;
             else {
                 Uri output = uri;
-                io.execute(() -> backup(output));
+                io.execute(() -> backup(output, request == SAVE_OUTBOX));
             }
         }
         if (request == OPEN_BACKUP) {
@@ -298,12 +430,23 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void backup(Uri uri) {
+    private void backup(Uri uri, boolean pending) {
         boolean ok = false;
         File temp = null;
         try {
+            if (pending) {
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) throw new IllegalStateException("无法写入目标");
+                    synchronized (DATA_LOCK) { outbox.export(output); }
+                }
+                ok = true;
+                return;
+            }
             temp = File.createTempFile("chronicle-snapshot-", ".sqlite", getCacheDir());
-            synchronized (DATA_LOCK) { library.snapshot(temp); }
+            synchronized (DATA_LOCK) {
+                if (lanSync.isReplica()) lanSync.exportReplica(library, temp);
+                else library.snapshot(temp);
+            }
             try (InputStream input = Files.newInputStream(temp.toPath());
                     OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                 if (output == null) throw new IllegalStateException("无法写入目标");
@@ -340,7 +483,9 @@ public final class MainActivity extends Activity {
         if (library != null) io.execute(() -> {
             synchronized (DATA_LOCK) {
                 discardImport();
+                clearSync();
                 library.close();
+                if (outbox != null) outbox.close();
             }
         });
         io.shutdown();
