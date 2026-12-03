@@ -310,6 +310,9 @@ public final class MainActivity extends Activity {
             syncBusy = false;
             String message = error instanceof Library.UserError ? error.getMessage() :
                     error instanceof javax.net.ssl.SSLException ? "服务器证书或地址校验失败，请在电脑上核对指纹" :
+                    error instanceof java.net.SocketTimeoutException ? "连接电脑超时。请确认手机与电脑在同一家庭网络，然后重试。" :
+                    error instanceof java.net.ConnectException || error instanceof java.net.NoRouteToHostException
+                            ? "连不到电脑。请确认电脑端局域网同步服务已启动，然后重试。" :
                     "同步未完成，请核对网络、剩余空间或协议。原资料仍保留。";
             syncMessage("chronicleSyncError", message);
         }
