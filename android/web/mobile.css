@@ -34,6 +34,7 @@ button { cursor:pointer; min-height:44px }
 #save,#new { background:var(--primary); color:var(--on-primary); border-color:var(--primary) }
 #new { min-width:44px; font-size:1.2rem; padding:0 }
 #sync-quick { display:inline-flex; align-items:center; gap:.3rem; font-size:.85rem; white-space:nowrap }
+#sync-quick[hidden] { display:none }
 #sync-icon { color:var(--good); font-size:1.05rem; line-height:1 }
 #sync-quick[data-state=error] #sync-icon { color:var(--warning) }
 #sync-quick[data-state=busy] #sync-icon { animation:sync-turn 1s linear infinite }
