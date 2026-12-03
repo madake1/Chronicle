@@ -71,7 +71,7 @@ const label = note => note.title || '无标题知识';
 const assetPath = id => '/api/knowledge/' + id + '/assets';
 const editablePending = note => ['draft', 'rejected'].includes(note?.queueStatus);
 const queueLabel = note => ({
-  draft: '待提交', unknown: '等待服务器确认', uploaded: '已上传，待重新同步',
+  draft: '待同步', unknown: '等待电脑确认', uploaded: '已上传，待更新副本',
   rejected: note.receipt?.code === 'missing-tags' ? '标签已失效，请重新选择' : '提交被拒绝，请核对原稿',
 })[note.queueStatus];
 const timeline = mountTimeline({
@@ -112,7 +112,11 @@ function refresh() {
     if (!memberships.has(id)) memberships.set(id, []);
     memberships.get(id).push(topicIndex.get(topicId));
   }
-  renderSyncButton();
+  if (syncTone === 'success' && pendingCount()) setSyncFeedback('');
+  else {
+    renderSyncButton();
+    renderSyncFeedback();
+  }
   renderList();
   renderWorks();
   timeline.update(mobileTimelineRows(works, notes, tags));
@@ -519,7 +523,10 @@ function renderSyncButton() {
 function renderSyncFeedback() {
   const host = $('sync-feedback');
   const last = syncState.last ? '上次同步 ' + new Date(syncState.last).toLocaleString() : '';
-  const text = feedback ? [feedback, !syncBusy && syncTone === 'error' ? last : ''].filter(Boolean).join(' · ') : last;
+  const count = pendingCount();
+  const pending = count ? `${count} 条待同步` : '';
+  const text = (feedback ? [feedback, !syncBusy && syncTone === 'error' ? last : ''] : [pending, last])
+    .filter(Boolean).join(' · ');
   host.hidden = !text || !(Object.hasOwn(pages, screen) || screen === 'sync');
   host.dataset.state = syncTone;
   host.replaceChildren(text);
