@@ -20,7 +20,7 @@ let current;
 let editor;
 let granted;
 let baseline;
-const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库', journal: '人生手记' };
+const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库', journal: '随记' };
 const positions = new Map();
 const batchSize = 40;
 const listPages = {
@@ -75,8 +75,8 @@ const journal = mountJournal($('journal'), {
       $('new').hidden = pane !== 'list';
       $('new').disabled = pane === 'list' && !actions.available;
       $('sync-quick').hidden = $('library-menu').hidden = pane !== 'list';
-      $('page-title').textContent = editing ? (note.revision ? '编辑手记' : '新增手记') :
-        reading ? '手记详情' : pages.journal;
+      $('page-title').textContent = editing ? (note.revision ? '编辑随记' : '新增随记') :
+        reading ? '随记详情' : pages.journal;
       document.body.classList.toggle('editing', editing);
       renderSyncFeedback();
     },
@@ -88,7 +88,7 @@ const journal = mountJournal($('journal'), {
     },
     card(note, tags, status, open) {
       return noteCard(note, {
-        fallback: '无标题手记', open, date: note.date, status, index: new Map(tags.map(tag => [tag.id, tag])),
+        fallback: '无标题随记', open, date: note.date, status, index: new Map(tags.map(tag => [tag.id, tag])),
       });
     },
     readerMeta(meta, note, tags, status) {
@@ -145,7 +145,7 @@ function view(name) {
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
   $('new').hidden = name !== 'catalog' && name !== 'journal';
   $('new').disabled = name === 'journal';
-  $('new').setAttribute('aria-label', name === 'journal' ? '新增手记' : '新增知识');
+  $('new').setAttribute('aria-label', name === 'journal' ? '新增随记' : '新增知识');
   $('edit').hidden = $('remove').hidden = false;
   $('remove').textContent = '删除';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
@@ -468,7 +468,7 @@ function openFilters(name) {
     const quick = el('div');
     quick.className = 'quick-filters';
     const journalPage = name === 'journal';
-    quick.append(filterOption('tags', '', journalPage ? '无标签手记' : '无标签知识'));
+    quick.append(filterOption('tags', '', journalPage ? '无标签随记' : '无标签知识'));
     if (!journalPage) quick.append(filterOption('topics', '', '未收录专题的知识'));
     fields.replaceChildren(quick, el('h3', '标签树'), tagFilterTree(null, journalPage ? journalTags : tags));
   }
@@ -695,7 +695,7 @@ window.chronicleBackupResult = ok => {
 function refreshSync() {
   syncState = call('syncStatus');
   renderSyncButton();
-  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识支持离线新增。手记支持离线新增、编辑和删除，重连后可提交。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识支持离线新增。随记支持离线新增、编辑和删除，重连后可提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
       syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
@@ -746,7 +746,7 @@ function setSyncFeedback(text, tone = '') {
 }
 
 function openSyncSettings() {
-  if (journal.editing()) throw new Error('请先处理未保存手记');
+  if (journal.editing()) throw new Error('请先处理未保存随记');
   positions.set(screen, content.scrollTop);
   refreshSync();
   view('sync');
