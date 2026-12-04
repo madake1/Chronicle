@@ -203,12 +203,6 @@ final class Library extends SQLiteOpenHelper {
             JSONObject note = notes.getJSONObject(index);
             note.put("tagIds", selections.getOrDefault(note.getString("id"), new JSONArray()));
         }
-        JSONArray works = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT works.id, metadata, documents.id FROM works LEFT JOIN documents " +
-                "ON documents.work_id = works.id ORDER BY works.position", null)) {
-            while (cursor.moveToNext()) works.put(new JSONObject(cursor.getString(1))
-                    .put("id", cursor.getString(0)).put("hasNote", !cursor.isNull(2)));
-        }
         JSONArray relations = new JSONArray();
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
@@ -222,8 +216,18 @@ final class Library extends SQLiteOpenHelper {
                 "WHERE knowledge_id IS NOT NULL", null)) {
             while (cursor.moveToNext()) topicReferences.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations)
+        return new JSONObject().put("notes", notes).put("tags", tags).put("works", listWorks()).put("relations", relations)
                 .put("topics", topics).put("topicReferences", topicReferences);
+    }
+
+    JSONArray listWorks() throws Exception {
+        JSONArray works = new JSONArray();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT works.id, metadata, documents.id FROM works LEFT JOIN documents " +
+                "ON documents.work_id = works.id ORDER BY works.position", null)) {
+            while (cursor.moveToNext()) works.put(new JSONObject(cursor.getString(1))
+                    .put("id", cursor.getString(0)).put("hasNote", !cursor.isNull(2)));
+        }
+        return works;
     }
 
     JSONObject workNote(String id) throws Exception {

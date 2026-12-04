@@ -57,28 +57,45 @@ export function filterJournal(notes, tags, query, filter) {
   }).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
 }
 
-export function mountJournal(host, { api, createRichEditor, render, onChange = () => {}, onEdit = () => {} }) {
+export function mountJournal(host, { api, createRichEditor, render, onChange = () => {}, mobile }) {
   host.innerHTML = `
     <div class="journal-list">
+      ${mobile ? `
+      <div class="search-row">
+        <input type="search" aria-label="搜索标题、正文或标签" placeholder="搜索手记…">
+        <button type="button" data-action="filter">筛选</button>
+      </div>
+      <div class="list-summary"><span class="journal-summary"></span>
+        <select aria-label="手记排序"><option value="date">手记日期</option><option value="updatedAt">最近更新</option></select>
+      </div>` : `
       <div class="knowledge-page-actions search-row">
         <input type="search" aria-label="搜索手记" placeholder="搜索标题、正文或标签">
         <select aria-label="按手记标签筛选"></select>
         <button type="button" data-action="tags">管理标签</button>
         <button type="button" data-action="new" class="primary">＋ 记录手记</button>
-      </div>
+      </div>`}
       <ul class="catalog journal-results"></ul>
     </div>
     <section class="journal-reader" hidden>
-      <div class="journal-actions"><button type="button" data-action="back">返回</button>
-        <button type="button" data-action="edit">编辑</button><button type="button" data-action="delete">删除</button></div>
+      ${mobile ? '' : `<div class="journal-actions"><button type="button" data-action="back">返回</button>
+        <button type="button" data-action="edit">编辑</button><button type="button" data-action="delete">删除</button></div>`}
       <h2></h2><p class="meta"></p><article class="note-preview"></article>
     </section>
     <form class="journal-draft" hidden>
-      <div class="journal-actions"><button type="button" data-action="cancel">取消</button>
-        <button type="submit" class="primary">保存手记</button></div>
-      <label>手记日期 <input type="date" required></label>
-      <label>标题（可选） <input name="title" maxlength="180"></label>
+      ${mobile ? `
+        <div class="mobile-draft-tools">
+          <div class="mobile-draft-row">
+            <input name="title" maxlength="180" aria-label="标题（可选）" placeholder="标题（可选）">
+            <button type="button" class="mobile-draft-toggle" aria-expanded="false" aria-controls="journal-format" hidden>正文格式 ▾</button>
+          </div>
+          <div id="journal-format" class="mobile-draft-format"></div>
+        </div>` : `
+        <div class="journal-actions"><button type="button" data-action="cancel">取消</button>
+          <button type="submit" class="primary">保存手记</button></div>
+        <label>手记日期 <input type="date" required></label>
+        <label>标题（可选） <input name="title" maxlength="180"></label>`}
       <div class="journal-editor"></div>
+      ${mobile ? '<label>手记日期 <input type="date" required></label>' : ''}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
       <details><summary>标签</summary><div class="journal-tag-choices"></div></details>
     </form>
@@ -86,21 +103,30 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     <p class="journal-status" role="status"></p>${tagDialog}`;
   const find = selector => host.querySelector(selector);
   const search = find('input[type=search]');
-  const filter = find('select');
+  const selection = find('select');
   const draft = find('form');
   const date = find('input[type=date]');
   const title = find('input[name=title]');
   const file = find('input[type=file]');
+  const format = mobile?.bind(draft);
   const list = find('.journal-list');
   const reader = find('.journal-reader');
   const status = find('.journal-status');
   const results = find('.journal-results');
   const control = name => find('[data-action=' + name + ']');
   let notes = [], tags = [], current, editor, baseline, busy = false;
+  let available = true;
+  const readerActions = note => ({
+    edit: !['unknown', 'uploaded'].includes(note.queueStatus) && note.kind !== 'journal-delete',
+    remove: !['unknown', 'uploaded'].includes(note.queueStatus) &&
+      (note.kind !== 'journal-delete' || ['draft', 'rejected'].includes(note.queueStatus)),
+    removeLabel: note.kind === 'journal-delete' ? '撤销待同步删除' : '删除',
+  });
 
   const show = pane => {
     for (const section of [list, reader, draft]) section.hidden = section !== pane;
-    onEdit(pane === draft);
+    mobile?.show(pane === draft ? 'draft' : pane === reader ? 'reader' : 'list', current,
+      pane === reader ? readerActions(current) : { available });
   };
   const safe = action => async event => {
     event?.preventDefault();
@@ -134,7 +160,16 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
 
   function draw() {
-    const matches = filterJournal(notes, tags, search.value, filter.value);
+    if (mobile) {
+      const { rows, filterCount } = mobile.results(notes, tags, search.value, selection.value);
+      control('filter').textContent = filterCount ? `筛选 · ${filterCount}` : '筛选';
+      find('.journal-summary').textContent = `${filterCount ? '筛选结果' : '全部手记'} · ${rows.length} 条`;
+      results.replaceChildren(...(rows.length ? rows.map(note =>
+        mobile.card(note, tags, stateLabel(note), safe(() => read(note.id)))) :
+        [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的手记' : '暂无手记' })]));
+      return;
+    }
+    const matches = filterJournal(notes, tags, search.value, selection.value);
     results.replaceChildren(...matches.map(note => {
       const li = document.createElement('li');
       const button = document.createElement('button');
@@ -153,19 +188,25 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       li.append(button);
       return li;
     }));
-    if (!matches.length) results.textContent = search.value || filter.value ? '没有匹配的手记' : '暂无手记';
+    if (!matches.length) results.textContent = search.value || selection.value ? '没有匹配的手记' : '暂无手记';
   }
 
   async function refresh() {
     const state = await api.list();
     notes = state.notes;
     tags = withPaths(state.tags);
-    const selection = filter.value;
-    filter.replaceChildren(new Option('全部标签', ''), new Option('无标签', 'untagged'),
-      ...tags.map(tag => new Option(tag.path, tag.id)));
-    if ([...filter.options].some(option => option.value === selection)) filter.value = selection;
+    available = !state.upgradeRequired;
+    if (mobile) {
+      control('filter').disabled = !available;
+      if (!list.hidden) mobile.show('list', current, { available });
+    } else {
+      const previous = selection.value;
+      selection.replaceChildren(new Option('全部标签', ''), new Option('无标签', 'untagged'),
+        ...tags.map(tag => new Option(tag.path, tag.id)));
+      if ([...selection.options].some(option => option.value === previous)) selection.value = previous;
+      control('new').disabled = control('tags').disabled = !available;
+    }
     control('clear-tags').hidden = !state.rejectedTags;
-    control('new').disabled = control('tags').disabled = Boolean(state.upgradeRequired);
     if (state.upgradeRequired) status.textContent = '请先同步新版电脑资料库。';
     else if (status.textContent === '请先同步新版电脑资料库。') status.textContent = '';
     draw();
@@ -174,13 +215,18 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
 
   async function read(id) {
     current = await api.get(id);
-    const locked = ['unknown', 'uploaded'].includes(current.queueStatus);
-    control('edit').hidden = locked || current.kind === 'journal-delete';
-    control('delete').hidden = locked || current.kind === 'journal-delete' && !['draft', 'rejected'].includes(current.queueStatus);
-    control('delete').textContent = current.kind === 'journal-delete' ? '撤销待同步删除' : '删除';
+    const actions = readerActions(current);
+    const meta = reader.querySelector('.meta');
+    if (mobile) {
+      mobile.readerMeta(meta, current, tags, stateLabel(current));
+    } else {
+      control('edit').hidden = !actions.edit;
+      control('delete').hidden = !actions.remove;
+      control('delete').textContent = actions.removeLabel;
+      meta.textContent = [current.date, stateLabel(current),
+        ...current.tagIds.map(id => tags.find(tag => tag.id === id)?.name)].filter(Boolean).join(' · ');
+    }
     reader.querySelector('h2').textContent = label(current);
-    reader.querySelector('p').textContent = [current.date, stateLabel(current),
-      ...current.tagIds.map(id => tags.find(tag => tag.id === id)?.name)].filter(Boolean).join(' · ');
     reader.querySelector('article').innerHTML = render(current, name => api.assets(id) + '/' + name);
     show(reader);
   }
@@ -211,6 +257,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       pickImage: () => file.click(), onError: error => { status.textContent = error.message; },
     });
     editor.setDocument(note.document);
+    format?.mount(find('.journal-editor .rich-toolbar'));
     baseline = JSON.stringify(value());
   }
   async function cancel() {
@@ -224,30 +271,37 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     else show(list);
     return true;
   }
-  search.oninput = filter.onchange = draw;
-  control('tags').onclick = () => manager.open();
+  search.oninput = selection.onchange = draw;
+  if (mobile) control('filter').onclick = () => mobile.openFilter(tags);
+  else control('tags').onclick = () => manager.open();
   control('clear-tags').onclick = safe(async () => {
     if (!confirm('清除未能同步的标签操作？')) return;
     await api.clearTags();
     await refresh();
     onChange();
   });
-  control('new').onclick = safe(() => {
+  const create = safe(() => {
+    if (!available) return;
     const today = new Date();
     const localDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     return edit({ id: crypto.randomUUID(), title: '', date: localDate, tagIds: [], revision: null,
       document: { type: 'doc', content: [{ type: 'paragraph' }] } });
   });
-  control('back').onclick = () => show(list);
-  control('edit').onclick = safe(() => edit(current));
-  control('cancel').onclick = () => void cancel().catch(error => { status.textContent = error.message; });
-  control('delete').onclick = safe(async () => {
+  const editCurrent = safe(() => edit(current));
+  const remove = safe(async () => {
     if (!confirm(current.kind === 'journal-delete' ? '撤销待同步删除？' : '删除这条手记？')) return;
     await api.remove(current);
     await refresh();
     onChange();
     show(list);
   });
+  if (!mobile) {
+    control('new').onclick = create;
+    control('back').onclick = () => show(list);
+    control('edit').onclick = editCurrent;
+    control('delete').onclick = remove;
+    control('cancel').onclick = () => void cancel().catch(error => { status.textContent = error.message; });
+  }
   file.onchange = safe(async () => {
     const files = [...file.files];
     file.value = '';
@@ -267,7 +321,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       await read(current.id);
     } finally { editor?.setEditable(true); }
   });
-  return { refresh, cancel, editing: () => Boolean(editor), back() {
+  return { refresh, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(), cancel, submit: () => draft.requestSubmit(), editing: () => Boolean(editor), back() {
     const dialog = find('#tag-dialog');
     if (dialog.open) {
       dialog.dispatchEvent(new Event('cancel', { cancelable: true }));

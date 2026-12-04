@@ -186,6 +186,7 @@ public final class MainActivity extends Activity {
                     }
                     JSONObject value = switch (operation) {
                         case "list" -> listing();
+                        case "listWorks" -> worksListing();
                         case "journalList" -> journalListing();
                         case "journalGet" -> {
                             String id = input.getString("id");
@@ -295,6 +296,18 @@ public final class MainActivity extends Activity {
             if (!ids.contains(row.getString("id"))) notes.put(row);
         }
         return value.put("notes", notes);
+    }
+
+    private JSONObject worksListing() throws Exception {
+        var pending = new org.json.JSONArray();
+        int journalPending = 0;
+        if (lanSync.isReplica()) {
+            for (Outbox.Item item : outbox.items(lanSync.libraryId())) {
+                if (item.id().startsWith("journal:") || item.id().startsWith("journal-tag:")) journalPending++;
+                else pending.put(new JSONObject().put("queueStatus", item.status()));
+            }
+        }
+        return new JSONObject().put("works", library.listWorks()).put("notes", pending).put("journalPending", journalPending);
     }
 
     private JSONObject journalListing() throws Exception {
