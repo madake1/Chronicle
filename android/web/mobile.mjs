@@ -388,6 +388,7 @@ function updateDraftTools() {
   if (!compact) draftToolsOpen = false;
   draftTools.toggleAttribute('data-compact', compact);
   compactTools.hidden = !compact;
+  $('draft-tools-title').hidden = !passedTitle;
   formatTools.hidden = compact && !draftToolsOpen;
   formatToggle.setAttribute('aria-expanded', String(draftToolsOpen));
   formatToggle.textContent = draftToolsOpen ? '正文格式 ▴' : '正文格式 ▾';
