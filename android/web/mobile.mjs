@@ -1,3 +1,4 @@
+import { call, journalTagInput } from './bridge.mjs';
 import { mountJournal } from '../../public/journal-ui.mjs';
 import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
@@ -117,7 +118,9 @@ const journal = mountJournal($('journal'), {
     remove: ({ id, revision, title, date, queueStatus, kind }) =>
       call('journalDelete', { id, revision, title, date, queueStatus, kind }),
     clearTags: () => call('journalClearTags'),
-    tag: (id, method, input) => call('journalTag', { ...input, id: method === 'POST' ? null : id, deleted: method === 'DELETE' }),
+    tag: (id, method, input) => call('journalTag', journalTagInput(id, method, input)),
+    review: id => call('journalReview', { id }),
+    reviewAssets: id => '/api/journal-review/' + id + '/assets',
     discard: (id, name) => call('journalDiscard', { id, name }),
     async upload(id, file) {
       if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
@@ -136,11 +139,6 @@ function imageData(file) {
   });
 }
 
-function call(operation, value = {}) {
-  const response = JSON.parse(Chronicle.request(operation, JSON.stringify(value)));
-  if (!response.ok) throw new Error(response.error);
-  return response.value;
-}
 function view(name) {
   if (name === 'catalog' || name === 'timeline') ensureCatalog();
   screen = name;

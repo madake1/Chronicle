@@ -11,6 +11,7 @@ import { enableSyncAuthority, openLibrary, openLibrarySnapshot, syncAuthority } 
 import { restorePersonalBackup, savePersonalBackup, validatePersonalLibrary } from '../personal-maintenance.mjs';
 import { personalStore } from '../personal-store.mjs';
 import { createWriteQueue } from '../runtime-config.mjs';
+import { decodeOperation } from './operation-handlers.mjs';
 import { createOperations } from './create-operations.mjs';
 import { digest, snapshot } from './snapshot.mjs';
 import { syntheticPng } from './synthetic-png.mjs';
@@ -24,6 +25,28 @@ const envelope = value => {
   const payload = JSON.stringify(value);
   return { payload, hash: digest(payload) };
 };
+
+test('legacy operation envelopes map to entity actions without changing their wire identity', () => {
+  const identity = { opId: randomUUID(), libraryId: randomUUID(), knowledgeId: randomUUID() };
+  const fixtures = [
+    [{ ...identity, version: 1 }, 'knowledge', 'create', null],
+    [{ ...identity, version: 2, kind: 'journal-save', revision: null }, 'journal', 'create', null],
+    [{ ...identity, version: 2, kind: 'journal-save', revision: 'a'.repeat(64) }, 'journal', 'update', 'a'.repeat(64)],
+    [{ ...identity, version: 2, kind: 'journal-delete', revision: 'b'.repeat(64) }, 'journal', 'delete', 'b'.repeat(64)],
+    [{ ...identity, version: 2, kind: 'journal-tag', revision: null }, 'journalTag', 'change', null],
+  ];
+  for (const [payload, entity, action, expectedRevision] of fixtures) {
+    const wire = envelope(payload);
+    const operation = decodeOperation(wire);
+    assert.equal(operation.opId, identity.opId);
+    assert.equal(operation.entityId, identity.knowledgeId);
+    assert.equal(operation.libraryId, identity.libraryId);
+    assert.deepEqual([operation.entity, operation.action, operation.expectedRevision], [entity, action, expectedRevision]);
+    assert.deepEqual(envelope(operation.payload), wire);
+    assert.equal(decodeOperation({ ...wire, hash: '0'.repeat(64) }), null);
+  }
+  assert.equal(decodeOperation(envelope({ ...identity, version: 3 })), null);
+});
 
 test('desktop stale-state write serializes with phone commit, loss and replay preserve one receipt', async () => {
   const root = await mkdtemp(join(tmpdir(), 'chronicle-create-test-'));

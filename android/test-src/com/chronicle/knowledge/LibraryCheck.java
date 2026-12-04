@@ -23,7 +23,10 @@ public final class LibraryCheck extends Instrumentation {
     @Override public void onStart() {
         Bundle output = new Bundle();
         try {
-            if (arguments != null && arguments.containsKey("lanCase")) {
+            if (arguments != null && arguments.containsKey("webCase")) {
+                new JournalWebCheck(this).verify();
+                output.putString("stream", "\nChronicle real WebView contract checks passed\n");
+            } else if (arguments != null && arguments.containsKey("lanCase")) {
                 output.putString("stream", "\n" + verifyLan() + "\n");
             } else {
                 verify();
@@ -34,6 +37,10 @@ public final class LibraryCheck extends Instrumentation {
             output.putString("stream", "\nFAILED: " + error.getClass().getSimpleName() + " — " + error.getMessage() + "\n");
             finish(Activity.RESULT_CANCELED, output);
         }
+    }
+
+    static boolean isIsolatedQa(Context context) {
+        return context.getPackageName().matches("com\\.chronicle\\.knowledge\\.spaceqa(\\.[a-z][a-z0-9]{0,24})?");
     }
 
     private static void check(boolean result, String step) {
@@ -151,7 +158,7 @@ public final class LibraryCheck extends Instrumentation {
     }
 
     private JSONObject verifyJournal(Context context, String operation) throws Exception {
-        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated journal QA package required");
+        check(isIsolatedQa(context), "isolated journal QA package required");
         LanSync sync = new LanSync(context);
         String libraryId = sync.libraryId(), id = arguments.getString("knowledgeId");
         String owner = Library.journalOwner(id);
@@ -166,26 +173,48 @@ public final class LibraryCheck extends Instrumentation {
                 JSONObject document = new JSONObject().put("type", "doc").put("content", new JSONArray()
                         .put(new JSONObject().put("type", "paragraph").put("content", new JSONArray()
                                 .put(new JSONObject().put("type", "image").put("attrs", image)))));
-                outbox.save(libraryId, new JSONObject().put("id", owner).put("revision", JSONObject.NULL)
+                outbox.saveJournal(libraryId, new JSONObject().put("id", owner).put("revision", JSONObject.NULL)
                         .put("date", "1988-02-29").put("title", "").put("tagIds", new JSONArray().put(tag.getString("id")))
-                        .put("document", document), old);
+                        .put("document", document), old, false);
             }
-            if (operation.equals("journal-edit") || operation.equals("journal-delete")) {
+            if (operation.equals("journal-edit") || operation.equals("journal-delete") || operation.equals("journal-confirm")) {
+                boolean deleting = operation.equals("journal-delete");
                 JSONObject entry = journal.get(id).put("id", owner).put("title", "Edited offline");
                 Outbox.Item previous = outbox.find(libraryId, owner);
-                if ("yes".equals(arguments.getString("rebase")) && previous != null) {
-                    entry.put("revision", previous.op()).put("rebase", true);
-                }
-                if (operation.equals("journal-delete")) {
-                    entry.put("deleted", true).put("document", new JSONObject().put("type", "doc")).put("tagIds", new JSONArray());
+                if (deleting) {
+                    entry.put("document", new JSONObject().put("type", "doc")).put("tagIds", new JSONArray());
                 } else outbox.beginEdit(libraryId, owner);
-                outbox.save(libraryId, entry, old);
+                if (operation.equals("journal-confirm")) {
+                    JSONObject reviewed = new JournalBridge(old, outbox, sync).review(new JSONObject().put("id", id));
+                    check(reviewed.getString("title").equals("Desktop revision"), "user sees the desktop revision");
+                    entry.put("revision", previous.op()).put("confirmedRevision", "0".repeat(64));
+                    try {
+                        outbox.saveJournal(libraryId, entry, old, false);
+                        throw new AssertionError("unseen revision accepted");
+                    } catch (Library.UserError expected) {}
+                    check(outbox.find(libraryId, owner).hash().equals(previous.hash()), "failed review keeps the original draft");
+                    entry.put("confirmedRevision", reviewed.getString("revision"));
+                }
+                outbox.saveJournal(libraryId, entry, old, deleting);
+            }
+            if (operation.equals("journal-undo-delete")) {
+                Outbox.Item pending = outbox.find(libraryId, owner);
+                new JournalBridge(old, outbox, sync).write("journalDelete", new JSONObject().put("id", id)
+                        .put("revision", pending.op()));
             }
             if (operation.equals("journal-drop-receipt")) {
                 try {
                     sync.upload(outbox, ignored -> {});
                     throw new AssertionError("lost receipt was not injected");
                 } catch (IOException | Library.UserError expected) {}
+            }
+            if (operation.equals("journal-download-failure")) {
+                sync.upload(outbox, ignored -> {});
+                try (LanSync.Pending pending = sync.prepare(old, ignored -> {})) {
+                    throw new AssertionError("injected snapshot failure was not observed");
+                } catch (IOException | Library.UserError expected) {}
+                sync.reconcileOutbox(old, outbox);
+                check(outbox.find(libraryId, owner).status().equals("uploaded"), "uninstalled journal operation remains queued");
             }
             if (operation.equals("journal-sync")) {
                 try (LanSync.Pending pending = sync.prepare(old, outbox, ignored -> {})) {
@@ -219,7 +248,7 @@ public final class LibraryCheck extends Instrumentation {
     }
 
     private JSONObject verifyOutbox(Context context, String operation) throws Exception {
-        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated outbox QA package required");
+        check(isIsolatedQa(context), "isolated outbox QA package required");
         LanSync sync = new LanSync(context);
         String library = sync.libraryId();
         try (Outbox outbox = new Outbox(context); Library old = sync.openActive()) {
@@ -327,7 +356,7 @@ public final class LibraryCheck extends Instrumentation {
     }
 
     private JSONObject verifySpace(Context context, File directory, String operation) throws Exception {
-        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated space QA package required");
+        check(isIsolatedQa(context), "isolated space QA package required");
         JSONArray samples = new JSONArray();
         String oldSlot = slot(directory);
         JSONObject oldState = storedState(directory);
@@ -463,6 +492,35 @@ public final class LibraryCheck extends Instrumentation {
 
     private void verify() throws Exception {
         Context context = getTargetContext();
+        check(BridgeContract.parse("journalTag", "{\"id\":\"\",\"name\":\"兼容\"}").isNull("id"),
+                "legacy empty tag id maps to null");
+        check(BridgeContract.parse("journalTag", "{\"id\":null,\"name\":\"新标签\"}").isNull("id"),
+                "new Android tag contract uses null");
+        try {
+            BridgeContract.parse("journalTag", "{\"id\":\"not-an-id\",\"name\":\"bad\"}");
+            throw new AssertionError("invalid tag ID accepted");
+        } catch (Library.UserError expected) {}
+        try (var stream = getContext().getAssets().open("bridge-contract-vectors.json")) {
+            JSONArray vectors = new JSONArray(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            for (int i = 0; i < vectors.length(); i++) {
+                JSONObject vector = vectors.getJSONObject(i);
+                String method = vector.getString("method");
+                JSONObject input = vector.getJSONObject("input").put("id", vector.get("id"))
+                        .put("deleted", method.equals("DELETE"))
+                        .put("action", switch (method) {
+                            case "POST" -> "create";
+                            case "PUT" -> "update";
+                            default -> "delete";
+                        });
+                try {
+                    JSONObject result = BridgeContract.parse("journalTag", input.toString());
+                    check(!vector.optBoolean("invalid") && result.get("id").equals(vector.get("nativeId")),
+                            "tag bridge vector " + i);
+                } catch (Library.UserError error) {
+                    check(vector.optBoolean("invalid"), "valid tag vector rejected " + i);
+                }
+            }
+        }
         String database = "chronicle-test-" + UUID.randomUUID() + ".sqlite";
         try {
             verifyLibrary(context, database);

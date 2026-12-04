@@ -94,6 +94,15 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
           <button type="submit" class="primary">保存手记</button></div>
         <label>手记日期 <input type="date" required></label>
         <label>标题（可选） <input name="title" maxlength="180"></label>`}
+      ${mobile ? `<section class="journal-conflict" hidden>
+        <p>电脑端手记已变更，你的草稿仍保留。</p>
+        <button type="button" data-action="review-version">查看电脑端版本</button>
+        <div class="journal-conflict-version" hidden>
+          <h3></h3><p class="meta"></p><article class="note-preview"></article>
+          <button type="button" data-action="confirm-version">已核对，允许覆盖此版本</button>
+        </div>
+        <p class="journal-conflict-status" role="status"></p>
+      </section>` : ''}
       <div class="journal-editor"></div>
       ${mobile ? '<label>手记日期 <input type="date" required></label>' : ''}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
@@ -116,6 +125,10 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   const control = name => find('[data-action=' + name + ']');
   let notes = [], tags = [], current, editor, baseline, busy = false;
   let available = true;
+  let reviewed, confirmedRevision;
+  const conflict = find('.journal-conflict');
+  const conflictVersion = find('.journal-conflict-version');
+  const conflictStatus = find('.journal-conflict-status');
   const readerActions = note => ({
     edit: !['unknown', 'uploaded'].includes(note.queueStatus) && note.kind !== 'journal-delete',
     remove: !['unknown', 'uploaded'].includes(note.queueStatus) &&
@@ -238,6 +251,12 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   async function edit(note) {
     await api.begin?.(note.id);
     current = note;
+    reviewed = confirmedRevision = undefined;
+    if (conflict) {
+      conflict.hidden = note.receipt?.code !== 'journal-revision-conflict';
+      conflictVersion.hidden = true;
+      conflictStatus.textContent = '';
+    }
     date.value = note.date;
     title.value = note.title;
     find('.journal-tag-choices').replaceChildren(...tags.map(tag => {
@@ -302,6 +321,31 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     control('delete').onclick = remove;
     control('cancel').onclick = () => void cancel().catch(error => { status.textContent = error.message; });
   }
+  if (mobile) {
+    control('review-version').onclick = safe(async () => {
+      reviewed = confirmedRevision = undefined;
+      conflictVersion.hidden = true;
+      conflictStatus.textContent = '';
+      try {
+        reviewed = await api.review(current.id);
+        conflictVersion.querySelector('h3').textContent = label(reviewed);
+        conflictVersion.querySelector('.meta').textContent = reviewed.date;
+        conflictVersion.querySelector('article').innerHTML = render(reviewed,
+          name => api.reviewAssets(current.id) + '/' + name);
+        conflictVersion.hidden = false;
+      } catch (error) {
+        conflictStatus.textContent = error.message;
+      }
+    });
+    control('confirm-version').onclick = () => {
+      if (!reviewed) return;
+      confirmedRevision = reviewed.revision;
+      conflictStatus.textContent = '已核对该版本。保存后，手机草稿将排队覆盖该版本。';
+    };
+    conflictVersion.querySelector('article').onclick = event => {
+      if (event.target.closest('a')) event.preventDefault();
+    };
+  }
   file.onchange = safe(async () => {
     const files = [...file.files];
     file.value = '';
@@ -309,11 +353,14 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
   draft.onsubmit = safe(async () => {
     if (editor.pending()) throw new Error('请等待图片处理完成');
-    const rebase = current.receipt?.code === 'journal-revision-conflict';
-    if (rebase && !confirm('电脑端已有修改。确认用这份手记替换最新版？')) return;
+    if (current.receipt?.code === 'journal-revision-conflict' && !confirmedRevision) {
+      conflictStatus.textContent = '请先查看并确认要覆盖的电脑端版本。';
+      conflict.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     editor.setEditable(false);
     try {
-      await api.save({ ...value(), id: current.id, revision: current.revision, rebase });
+      await api.save({ ...value(), id: current.id, revision: current.revision, confirmedRevision });
       editor.destroy();
       editor = undefined;
       await refresh();

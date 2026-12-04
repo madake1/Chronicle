@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.chronicle.knowledge.spaceqa">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="Chronicle Space QA" android:allowBackup="false" android:usesCleartextTraffic="false"/>
+    <application android:label="Chronicle Space QA" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <activity android:name="com.chronicle.knowledge.MainActivity" android:exported="false"/>
+    </application>
     <instrumentation android:name="com.chronicle.knowledge.LibraryCheck" android:targetPackage="com.chronicle.knowledge.spaceqa"/>
 </manifest>
