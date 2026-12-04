@@ -3,6 +3,7 @@ param(
     [string]$Alias = 'chronicle-android',
     [switch]$Instrumentation,
     [switch]$DiskQa,
+    [ValidatePattern('^[a-z][a-z0-9]{0,24}$')][string]$DiskQaSuffix,
     [switch]$UiQa,
     [string]$OutputRoot = (Join-Path $PSScriptRoot 'build')
 )
@@ -38,12 +39,20 @@ try {
     $manifest = Join-Path $PSScriptRoot 'AndroidManifest.xml'
     $variant = 'Android'
     if ($Instrumentation -or $DiskQa) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bridge-contract-vectors.json') -Destination $assets
         $sources += @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'test-src') -Filter '*.java' -Recurse | ForEach-Object FullName)
         $manifest = Join-Path $PSScriptRoot 'TestManifest.xml'
         $variant = 'Android-test'
     }
     if ($DiskQa) {
         $manifest = Join-Path $PSScriptRoot 'DiskQaManifest.xml'
+        if ($DiskQaSuffix) {
+            $isolatedManifest = Join-Path $output 'DiskQaManifest.xml'
+            (Get-Content -Raw -LiteralPath $manifest).Replace(
+                'com.chronicle.knowledge.spaceqa', "com.chronicle.knowledge.spaceqa.$DiskQaSuffix") |
+                Set-Content -LiteralPath $isolatedManifest -Encoding utf8NoBOM
+            $manifest = $isolatedManifest
+        }
         $variant = 'Android-diskqa'
     }
     if ($UiQa) {

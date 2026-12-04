@@ -1,0 +1,108 @@
+package com.chronicle.knowledge;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.webkit.WebView;
+import org.json.JSONObject;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+final class JournalWebCheck {
+    private static final String PNG =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=";
+    private static final String SECOND_PNG =
+            "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAMklEQVR4nAEnANj/AIQXuNiGseWTeeuyXQCRhUV0zSutWv1/PYgA0j6m3ZtOu6o6Vtirj0EUUWF5LDcAAAAASUVORK5CYII=";
+    private final Instrumentation instrumentation;
+    private WebView web;
+
+    JournalWebCheck(Instrumentation instrumentation) { this.instrumentation = instrumentation; }
+
+    void verify() throws Exception {
+        var context = instrumentation.getTargetContext();
+        if (!LibraryCheck.isIsolatedQa(context)) throw new AssertionError("requires isolated QA package");
+        Activity activity = instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            instrumentation.runOnMainSync(() -> web = (WebView) ((android.view.ViewGroup)
+                    ((android.view.ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0)).getChildAt(0));
+            await("Boolean(document.querySelector('[data-page=journal]')?.onclick)");
+            evaluate("document.querySelector('[data-page=journal]').click()");
+            await("!document.querySelector('#new').disabled");
+            evaluate("document.querySelector('[data-action=filter]').click(); document.querySelector('#filter-manage-tags').click()");
+            evaluate("document.querySelector('#new-root-tag').click()");
+            String tagName = "QA " + java.util.UUID.randomUUID();
+            evaluate("(() => {const form = document.querySelector('.tag-management-form'); form.querySelector('input').value = " +
+                    JSONObject.quote(tagName) + "; form.requestSubmit()})()");
+            await("document.querySelector('#tag-management-selection').textContent === " + JSONObject.quote(tagName));
+            evaluate("document.querySelector('#tag-management-close').click(); document.querySelector('#new').click()");
+            await("Boolean(document.querySelector('.journal-editor .tiptap'))");
+            evaluate("""
+                    (() => {
+                      const body = document.querySelector('.journal-editor .tiptap');
+                      body.focus();
+                      document.execCommand('insertText', false, 'QA journal body');
+                      document.querySelector('.journal-draft input[type=date]').value = '1996-02-29';
+                      const tag = [...document.querySelectorAll('.journal-tag-choices label')].find(label => label.textContent.trim() === NAME);
+                      tag.querySelector('input').checked = true;
+                    })()
+                    """.replace("NAME", JSONObject.quote(tagName)));
+            addImage(PNG);
+            await("document.querySelector('.journal-editor .tiptap img')?.naturalWidth === 1");
+            evaluate("document.querySelector('#save').click()");
+            await("!document.querySelector('.journal-reader').hidden && document.querySelector('.journal-reader img')?.naturalWidth === 1");
+            evaluate("document.querySelector('#edit').click()");
+            await("!document.querySelector('.journal-draft').hidden && document.querySelector('.journal-editor img')?.naturalWidth === 1");
+            evaluate("(() => {const body = document.querySelector('.journal-editor .tiptap'); body.focus(); " +
+                    "getSelection().collapse(body, body.childNodes.length); " +
+                    "document.execCommand('insertParagraph'); document.execCommand('insertText', false, 'Additional QA text')})()");
+            await("document.querySelector('.journal-editor .tiptap').textContent.includes('Additional QA text')");
+            addImage(SECOND_PNG);
+            await("[...document.querySelectorAll('.journal-editor .tiptap img')].some(image => image.naturalWidth === 3)");
+            evaluate("document.querySelector('#save').click()");
+            await("!document.querySelector('.journal-reader').hidden && document.querySelectorAll('.journal-reader img').length === 2");
+            await("JSON.parse(Chronicle.request('journalBegin', JSON.stringify({id:'invalid'}))).ok === false");
+            evaluate("window.confirm = () => true; document.querySelector('#remove').click()");
+            await("!document.querySelector('.journal-list').hidden && !document.querySelector('.journal-results').textContent.includes('QA journal body')");
+        } finally {
+            instrumentation.runOnMainSync(activity::finish);
+        }
+    }
+
+    private void addImage(String encoded) throws Exception {
+        evaluate("""
+                (() => {
+                  const image = new File([Uint8Array.from(atob(BYTES), char => char.charCodeAt(0))], 'test.png', {type:'image/png'});
+                  const selection = new DataTransfer();
+                  selection.items.add(image);
+                  const field = document.querySelector('.journal-draft input[accept^="image/"]');
+                  field.files = selection.files;
+                  field.dispatchEvent(new Event('change'));
+                })()
+                """.replace("BYTES", JSONObject.quote(encoded)));
+    }
+
+    private String evaluate(String script) throws Exception {
+        var result = new AtomicReference<String>();
+        var done = new CountDownLatch(1);
+        instrumentation.runOnMainSync(() -> web.evaluateJavascript(script, value -> {
+            result.set(value);
+            done.countDown();
+        }));
+        if (!done.await(5, TimeUnit.SECONDS)) throw new AssertionError("WebView evaluation timed out");
+        return result.get();
+    }
+
+    private void await(String condition) throws Exception {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 7000;
+        do {
+            if ("true".equals(evaluate(condition))) return;
+            Thread.sleep(100);
+        } while (android.os.SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("WebView condition failed: " + condition + " / " +
+                evaluate("JSON.stringify({status:document.querySelector('.journal-status')?.textContent, " +
+                        "editor:document.querySelector('.journal-editor .tiptap')?.innerHTML})"));
+    }
+}

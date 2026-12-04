@@ -11,7 +11,7 @@ const tagDialog = `  <dialog id="tag-dialog" aria-labelledby="tag-heading" data-
     <div class="tag-manager-panes">
       <section class="tag-manager-tree-pane" aria-labelledby="tag-tree-heading">
         <h3 id="tag-tree-heading">标签树</h3>
-        <p class="meta">手记数量含下级并去重</p>
+        <p class="meta">随记数量含下级并去重</p>
         <div id="tag-management-tree" tabindex="0"></div>
       </section>
       <section class="tag-manager-detail-pane" aria-label="标签详情">
@@ -35,7 +35,7 @@ const tagDialog = `  <dialog id="tag-dialog" aria-labelledby="tag-heading" data-
   </dialog>
 `;
 
-const label = note => note.title || '无标题手记';
+const label = note => note.title || '无标题随记';
 const stateLabel = note => ({
   draft: '待同步', unknown: '等待电脑确认', uploaded: '已上传，待更新副本',
   rejected: note.receipt?.code === 'journal-revision-conflict' ? '电脑端已修改' : '提交被拒绝',
@@ -62,17 +62,17 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     <div class="journal-list">
       ${mobile ? `
       <div class="search-row">
-        <input type="search" aria-label="搜索标题、正文或标签" placeholder="搜索手记…">
+        <input type="search" aria-label="搜索标题、正文或标签" placeholder="搜索随记…">
         <button type="button" data-action="filter">筛选</button>
       </div>
       <div class="list-summary"><span class="journal-summary"></span>
-        <select aria-label="手记排序"><option value="date">手记日期</option><option value="updatedAt">最近更新</option></select>
+        <select aria-label="随记排序"><option value="date">随记日期</option><option value="updatedAt">最近更新</option></select>
       </div>` : `
       <div class="knowledge-page-actions search-row">
-        <input type="search" aria-label="搜索手记" placeholder="搜索标题、正文或标签">
-        <select aria-label="按手记标签筛选"></select>
+        <input type="search" aria-label="搜索随记" placeholder="搜索标题、正文或标签">
+        <select aria-label="按随记标签筛选"></select>
         <button type="button" data-action="tags">管理标签</button>
-        <button type="button" data-action="new" class="primary">＋ 记录手记</button>
+        <button type="button" data-action="new" class="primary">＋ 记录随记</button>
       </div>`}
       <ul class="catalog journal-results"></ul>
     </div>
@@ -91,11 +91,20 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
           <div id="journal-format" class="mobile-draft-format"></div>
         </div>` : `
         <div class="journal-actions"><button type="button" data-action="cancel">取消</button>
-          <button type="submit" class="primary">保存手记</button></div>
-        <label>手记日期 <input type="date" required></label>
+          <button type="submit" class="primary">保存随记</button></div>
+        <label>随记日期 <input type="date" required></label>
         <label>标题（可选） <input name="title" maxlength="180"></label>`}
+      ${mobile ? `<section class="journal-conflict" hidden>
+        <p>电脑端随记已变更，你的草稿仍保留。</p>
+        <button type="button" data-action="review-version">查看电脑端版本</button>
+        <div class="journal-conflict-version" hidden>
+          <h3></h3><p class="meta"></p><article class="note-preview"></article>
+          <button type="button" data-action="confirm-version">已核对，允许覆盖此版本</button>
+        </div>
+        <p class="journal-conflict-status" role="status"></p>
+      </section>` : ''}
       <div class="journal-editor"></div>
-      ${mobile ? '<label>手记日期 <input type="date" required></label>' : ''}
+      ${mobile ? '<label>随记日期 <input type="date" required></label>' : ''}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
       <details><summary>标签</summary><div class="journal-tag-choices"></div></details>
     </form>
@@ -116,6 +125,10 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   const control = name => find('[data-action=' + name + ']');
   let notes = [], tags = [], current, editor, baseline, busy = false;
   let available = true;
+  let reviewed, confirmedRevision;
+  const conflict = find('.journal-conflict');
+  const conflictVersion = find('.journal-conflict-version');
+  const conflictStatus = find('.journal-conflict-status');
   const readerActions = note => ({
     edit: !['unknown', 'uploaded'].includes(note.queueStatus) && note.kind !== 'journal-delete',
     remove: !['unknown', 'uploaded'].includes(note.queueStatus) &&
@@ -150,7 +163,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     }).sort((a, b) => a.path.localeCompare(b.path, 'zh-CN') || a.id.localeCompare(b.id));
   };
   const manager = createTagManager(find('#tag-dialog'), {
-    paths: () => tags, itemLabel: '手记',
+    paths: () => tags, itemLabel: '随记',
     async changeTag(id, method, payload) {
       const result = await api.tag(id, method, payload);
       await refresh();
@@ -163,10 +176,10 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     if (mobile) {
       const { rows, filterCount } = mobile.results(notes, tags, search.value, selection.value);
       control('filter').textContent = filterCount ? `筛选 · ${filterCount}` : '筛选';
-      find('.journal-summary').textContent = `${filterCount ? '筛选结果' : '全部手记'} · ${rows.length} 条`;
+      find('.journal-summary').textContent = `${filterCount ? '筛选结果' : '全部随记'} · ${rows.length} 条`;
       results.replaceChildren(...(rows.length ? rows.map(note =>
         mobile.card(note, tags, stateLabel(note), safe(() => read(note.id)))) :
-        [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的手记' : '暂无手记' })]));
+        [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的随记' : '暂无随记' })]));
       return;
     }
     const matches = filterJournal(notes, tags, search.value, selection.value);
@@ -188,7 +201,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       li.append(button);
       return li;
     }));
-    if (!matches.length) results.textContent = search.value || selection.value ? '没有匹配的手记' : '暂无手记';
+    if (!matches.length) results.textContent = search.value || selection.value ? '没有匹配的随记' : '暂无随记';
   }
 
   async function refresh() {
@@ -238,6 +251,12 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   async function edit(note) {
     await api.begin?.(note.id);
     current = note;
+    reviewed = confirmedRevision = undefined;
+    if (conflict) {
+      conflict.hidden = note.receipt?.code !== 'journal-revision-conflict';
+      conflictVersion.hidden = true;
+      conflictStatus.textContent = '';
+    }
     date.value = note.date;
     title.value = note.title;
     find('.journal-tag-choices').replaceChildren(...tags.map(tag => {
@@ -263,7 +282,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   async function cancel() {
     if (!editor) return true;
     if (busy) return false;
-    if ((editor.pending() || JSON.stringify(value()) !== baseline) && !confirm('放弃尚未保存的手记？')) return false;
+    if ((editor.pending() || JSON.stringify(value()) !== baseline) && !confirm('放弃尚未保存的随记？')) return false;
     editor.destroy();
     editor = undefined;
     await api.close?.();
@@ -289,7 +308,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
   const editCurrent = safe(() => edit(current));
   const remove = safe(async () => {
-    if (!confirm(current.kind === 'journal-delete' ? '撤销待同步删除？' : '删除这条手记？')) return;
+    if (!confirm(current.kind === 'journal-delete' ? '撤销待同步删除？' : '删除这条随记？')) return;
     await api.remove(current);
     await refresh();
     onChange();
@@ -302,6 +321,31 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     control('delete').onclick = remove;
     control('cancel').onclick = () => void cancel().catch(error => { status.textContent = error.message; });
   }
+  if (mobile) {
+    control('review-version').onclick = safe(async () => {
+      reviewed = confirmedRevision = undefined;
+      conflictVersion.hidden = true;
+      conflictStatus.textContent = '';
+      try {
+        reviewed = await api.review(current.id);
+        conflictVersion.querySelector('h3').textContent = label(reviewed);
+        conflictVersion.querySelector('.meta').textContent = reviewed.date;
+        conflictVersion.querySelector('article').innerHTML = render(reviewed,
+          name => api.reviewAssets(current.id) + '/' + name);
+        conflictVersion.hidden = false;
+      } catch (error) {
+        conflictStatus.textContent = error.message;
+      }
+    });
+    control('confirm-version').onclick = () => {
+      if (!reviewed) return;
+      confirmedRevision = reviewed.revision;
+      conflictStatus.textContent = '已核对该版本。保存后，手机草稿将排队覆盖该版本。';
+    };
+    conflictVersion.querySelector('article').onclick = event => {
+      if (event.target.closest('a')) event.preventDefault();
+    };
+  }
   file.onchange = safe(async () => {
     const files = [...file.files];
     file.value = '';
@@ -309,11 +353,14 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
   draft.onsubmit = safe(async () => {
     if (editor.pending()) throw new Error('请等待图片处理完成');
-    const rebase = current.receipt?.code === 'journal-revision-conflict';
-    if (rebase && !confirm('电脑端已有修改。确认用这份手记替换最新版？')) return;
+    if (current.receipt?.code === 'journal-revision-conflict' && !confirmedRevision) {
+      conflictStatus.textContent = '请先查看并确认要覆盖的电脑端版本。';
+      conflict.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     editor.setEditable(false);
     try {
-      await api.save({ ...value(), id: current.id, revision: current.revision, rebase });
+      await api.save({ ...value(), id: current.id, revision: current.revision, confirmedRevision });
       editor.destroy();
       editor = undefined;
       await refresh();

@@ -24,7 +24,9 @@ assert(isIPv4(address) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ad
 assert(Number.isInteger(prefix) && prefix >= 16 && prefix <= 30, 'Pass the physical LAN IPv4 and prefix');
 const mask = (0xffffffff << (32 - prefix)) >>> 0;
 const ipNumber = ip => ip.split('.').reduce((number, octet) => (number << 8) | Number(octet), 0);
-const packageName = 'com.chronicle.knowledge.spaceqa';
+const suffix = process.env.CHRONICLE_QA_SUFFIX;
+assert(suffix === undefined || /^[a-z][a-z0-9]{0,24}$/.test(suffix), 'Invalid QA package suffix');
+const packageName = 'com.chronicle.knowledge.spaceqa' + (suffix ? '.' + suffix : '');
 const adb = join(process.env.ANDROID_HOME, 'platform-tools', 'adb.exe');
 const keytool = join(process.env.JAVA_HOME, 'bin', 'keytool.exe');
 const run = promisify(execFile);
@@ -43,22 +45,22 @@ const apkRoot = join(root, 'apk');
 const lab = randomBytes(8).toString('hex');
 let desktop, server;
 try {
+  await command(process.env.CHRONICLE_QA_OPENSSL || 'openssl', ['req', '-config',
+    fileURLToPath(new URL('./tls.cnf', import.meta.url)), '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-days', '1', '-subj', '/CN=Chronicle Space QA', '-addext', 'subjectAltName=IP:' + address,
+    '-keyout', keyFile, '-out', certFile]);
   const env = signingStore ? process.env : { ...process.env, CHRONICLE_ANDROID_SIGNING_PASSWORD: randomBytes(24).toString('hex') };
   if (!signingStore) await command(keytool, ['-genkeypair', '-alias', 'chronicle-android', '-keyalg', 'RSA',
     '-dname', 'CN=Chronicle Space QA', '-validity', '30', '-keystore', keystore,
     '-storepass:env', 'CHRONICLE_ANDROID_SIGNING_PASSWORD'], env);
   await command('pwsh', ['-NoProfile', '-File', fileURLToPath(new URL('../android/build.ps1', import.meta.url)),
-    '-Keystore', keystore, '-DiskQa', '-OutputRoot', apkRoot], env);
+    '-Keystore', keystore, '-DiskQa', ...(suffix ? ['-DiskQaSuffix', suffix] : []), '-OutputRoot', apkRoot], env);
   const [build] = await readdir(apkRoot);
   const apkDir = join(apkRoot, build);
   const apk = (await readdir(apkDir)).find(name => name.includes('-diskqa-') && name.endsWith('.apk'));
   assert(apk, 'Isolated APK missing');
   assert.match((await usb('install', '-r', '--no-incremental', join(apkDir, apk))).stdout, /Success/);
 
-  await command(process.env.CHRONICLE_QA_OPENSSL || 'openssl', ['req', '-config',
-    fileURLToPath(new URL('./tls.cnf', import.meta.url)), '-x509', '-newkey', 'rsa:2048', '-nodes',
-    '-days', '1', '-subj', '/CN=Chronicle Space QA', '-addext', 'subjectAltName=IP:' + address,
-    '-keyout', keyFile, '-out', certFile]);
   const ids = await generateSnapshot(source, { extensions: false });
   desktop = await openLibrary(source, { mode: 'formal' });
   const store = personalStore(desktop);
@@ -119,17 +121,23 @@ try {
     const result = JSON.parse(stdout.split(/\r?\n/).find(line => line.startsWith('{')));
     return result;
   }
-  await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
-    '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
   if (mode === '--journal') {
     assert.match((await usb('shell', 'am', 'instrument', '-w', packageName + '/com.chronicle.knowledge.LibraryCheck')).stdout,
       /Chronicle native SQLite checks passed/);
+    assert.match((await usb('shell', 'am', 'instrument', '-w', '-e', 'webCase', 'journal',
+      packageName + '/com.chronicle.knowledge.LibraryCheck')).stdout, /Chronicle real WebView contract checks passed/);
+    await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
+      '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
     await instrument('space-sync');
     const id = randomUUID(), args = ['-e', 'knowledgeId', id];
     assert.equal((await instrument('journal-create', [...args, '-e', 'newImage', syntheticPng(4).toString('base64')])).status, 'draft');
     fault = 'receipt';
     // The first operation is the new tag; lose its receipt and retry the original operation.
     await instrument('journal-drop-receipt', args);
+    fault = 'snapshot';
+    const notInstalled = await instrument('journal-download-failure', args);
+    assert.equal(notInstalled.status, 'uploaded');
+    assert.equal(notInstalled.entry, undefined);
     fault = undefined;
     const first = await instrument('journal-sync', args);
     assert.equal(first.status, 'cleared');
@@ -148,8 +156,15 @@ try {
     const conflicted = await instrument('journal-sync', args);
     assert.equal(conflicted.receipt.code, 'journal-revision-conflict');
     assert.equal(conflicted.entry.title, 'Desktop revision');
-    const retryArgs = [...args, '-e', 'rebase', 'yes'];
-    assert.equal((await instrument('journal-delete', retryArgs)).status, 'draft');
+    assert.equal((await instrument('journal-confirm', args)).status, 'draft');
+    assert.equal((await instrument('journal-sync', args)).entry.title, 'Edited offline');
+    assert.equal((await instrument('journal-delete', args)).status, 'draft');
+    desktop.prepare("UPDATE journal SET title='Desktop revision after delete', revision=lower(hex(randomblob(32))) WHERE id=?").run(id);
+    const staleDelete = await instrument('journal-sync', args);
+    assert.equal(staleDelete.receipt.code, 'journal-revision-conflict');
+    assert.equal(staleDelete.entry.title, 'Desktop revision after delete');
+    assert.equal((await instrument('journal-undo-delete', args)).status, 'cleared');
+    assert.equal((await instrument('journal-delete', args)).status, 'draft');
     const removed = await instrument('journal-sync', args);
     assert.equal(removed.status, 'cleared');
     assert.equal(removed.entry, undefined);
@@ -159,6 +174,8 @@ try {
     validatePersonalLibrary(desktop);
     console.log('Android journal QA passed: standalone backup, offline tags and CRUD, images, lost receipt, revision conflict and repeat sync');
   } else {
+    await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
+      '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
     attach(); write('synthetic first snapshot');
     const first = await instrument('space-sync');
     attach(); write('synthetic second snapshot');
