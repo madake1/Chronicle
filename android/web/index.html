@@ -74,11 +74,10 @@
       <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
     </section>
     <section id="draft" hidden>
-      <label>标题（可选）<input id="title" maxlength="180"></label>
       <div id="draft-tools">
-        <div id="draft-tools-compact" hidden>
-          <span id="draft-tools-title"></span>
-          <button type="button" id="draft-tools-toggle" aria-expanded="false" aria-controls="draft-format">正文格式 ▾</button>
+        <div id="draft-tools-row">
+          <input id="title" maxlength="180" aria-label="标题（可选）" placeholder="标题（可选）">
+          <button type="button" id="draft-tools-toggle" aria-expanded="false" aria-controls="draft-format" hidden>正文格式 ▾</button>
         </div>
         <div id="draft-format"></div>
       </div>
