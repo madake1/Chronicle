@@ -1,8 +1,9 @@
+import { mountJournal } from '../../public/journal-ui.mjs';
 import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
 import { describe } from '../../public/chronology.mjs';
 import { mobileTimelineRows, mountTimeline } from './timeline.mjs';
-import { filterKnowledge, matchesText, tagRoot } from './catalog.mjs';
+import { filterKnowledge, filterWorks, tagRoot } from './catalog.mjs';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -18,8 +19,14 @@ let current;
 let editor;
 let granted;
 let baseline;
-const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库' };
+const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库', journal: '人生手记' };
 const positions = new Map();
+const batchSize = 40;
+const listPages = {
+  works: { host: $('work-list'), rows: [], shown: 0, card: workCard },
+  catalog: { host: $('notes'), rows: [], shown: 0, card: knowledgeCard },
+};
+let catalogLoaded = false;
 const history = [];
 const content = $('content');
 let screen = 'works';
@@ -32,7 +39,102 @@ let feedback = '';
 let syncTone = '';
 const knowledgeFilters = { tags: new Set(), topics: new Set() };
 const workFilters = { types: new Set() };
+const journalFilters = { tags: new Set(), topics: new Set() };
+let journalTags = [];
+let journalPane = 'list';
+let journalScroll = 0;
 let filterPage;
+let journalPending = 0;
+const refreshJournal = async () => {
+  journalPending = await journal.refresh();
+  renderSyncButton();
+  renderSyncFeedback();
+};
+const journal = mountJournal($('journal'), {
+  createRichEditor,
+  render: (note, imageUrl) => renderPersonalDocument(note.document, imageUrl),
+  onChange: () => void refreshJournal().catch(report),
+  mobile: {
+    bind: bindDraftTools,
+    show(pane, note, actions) {
+      if (screen !== 'journal') return;
+      if (journalPane !== pane) {
+        if (journalPane === 'list') journalScroll = content.scrollTop;
+        content.scrollTop = pane === 'list' ? journalScroll : 0;
+        journalPane = pane;
+      }
+      const editing = pane === 'draft';
+      const reading = pane === 'reader';
+      $('back').hidden = !editing && !reading;
+      $('draft-actions').hidden = !editing;
+      $('reader-actions').hidden = !reading || !actions.edit && !actions.remove;
+      $('edit').hidden = reading && !actions.edit;
+      $('remove').hidden = reading && !actions.remove;
+      $('remove').textContent = reading ? actions.removeLabel : '删除';
+      $('new').hidden = pane !== 'list';
+      $('new').disabled = pane === 'list' && !actions.available;
+      $('sync-quick').hidden = $('library-menu').hidden = pane !== 'list';
+      $('page-title').textContent = editing ? (note.revision ? '编辑手记' : '新增手记') :
+        reading ? '手记详情' : pages.journal;
+      document.body.classList.toggle('editing', editing);
+      renderSyncFeedback();
+    },
+    results(rows, tags, query, sort) {
+      const index = new Map(tags.map(tag => [tag.id, { ...tag, name: tag.path }]));
+      const filtered = filterKnowledge(rows, { query, sort, selected: journalFilters, tags: index, memberships: new Map() });
+      filtered.sort((a, b) => (b[sort] || b.date).localeCompare(a[sort] || a.date) || a.id.localeCompare(b.id));
+      return { rows: filtered, filterCount: journalFilters.tags.size };
+    },
+    card(note, tags, status, open) {
+      return noteCard(note, {
+        fallback: '无标题手记', open, date: note.date, status, index: new Map(tags.map(tag => [tag.id, tag])),
+      });
+    },
+    readerMeta(meta, note, tags, status) {
+      const time = el('time', note.date);
+      time.dateTime = note.date;
+      meta.className = 'meta card-metadata';
+      const chips = el('span');
+      chips.className = 'tag-chips';
+      chips.append(...tagChips(note.tagIds, new Map(tags.map(tag => [tag.id, tag]))));
+      const queue = el('span', status);
+      queue.className = 'queue-label';
+      meta.replaceChildren(chips, queue, time);
+    },
+    openFilter(tags) {
+      journalTags = tags;
+      openFilters('journal');
+    },
+  },
+  api: {
+    local: true,
+    assets: id => '/api/journal/' + id + '/assets',
+    list: () => call('journalList'),
+    get: id => call('journalGet', { id }),
+    begin: id => call('journalBegin', { id }),
+    close: () => call('journalClose'),
+    save: input => call('journalSave', input),
+    remove: ({ id, revision, title, date, queueStatus, kind }) =>
+      call('journalDelete', { id, revision, title, date, queueStatus, kind }),
+    clearTags: () => call('journalClearTags'),
+    tag: (id, method, input) => call('journalTag', { ...input, id: method === 'POST' ? null : id, deleted: method === 'DELETE' }),
+    discard: (id, name) => call('journalDiscard', { id, name }),
+    async upload(id, file) {
+      if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
+      const data = await imageData(file);
+      return call('journalUpload', { id, mime: file.type, data });
+    },
+  },
+});
+
+function imageData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('无法读取图片'));
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.readAsDataURL(file);
+  });
+}
 
 function call(operation, value = {}) {
   const response = JSON.parse(Chronicle.request(operation, JSON.stringify(value)));
@@ -40,23 +142,32 @@ function call(operation, value = {}) {
   return response.value;
 }
 function view(name) {
+  if (name === 'catalog' || name === 'timeline') ensureCatalog();
   screen = name;
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
-  $('new').hidden = name !== 'catalog';
+  $('new').hidden = name !== 'catalog' && name !== 'journal';
+  $('new').disabled = name === 'journal';
+  $('new').setAttribute('aria-label', name === 'journal' ? '新增手记' : '新增知识');
+  $('edit').hidden = $('remove').hidden = false;
+  $('remove').textContent = '删除';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
-  $('edit').hidden = $('remove').hidden = Boolean(syncState.readonly && !editablePending(current));
+  $('back').hidden = name !== 'reader' && name !== 'draft';
+  $('reader-actions').hidden = name !== 'reader' || Boolean(syncState.readonly && !editablePending(current));
+  $('draft-actions').hidden = name !== 'draft';
   $('import').hidden = Boolean(syncState.readonly);
+  if (name === 'journal') { journal.showList(); void refreshJournal().catch(report); }
   $('backup-outbox').hidden = !syncState.readonly;
   $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
-  $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') : name === 'sync' ? '连接' : pages[page];
+  $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') :
+    name === 'sync' ? '连接' : name === 'reader' ? '知识详情' : pages[page];
+  document.body.classList.toggle('editing', name === 'draft');
   renderSyncFeedback();
   for (const button of document.querySelectorAll('[data-page]')) {
     if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-  document.body.classList.toggle('editing', name === 'draft');
   status.textContent = '';
   content.scrollTop = positions.get(name) ?? 0;
   if (name === 'timeline') timeline.render();
@@ -101,9 +212,14 @@ function listEntry(title, details, handler) {
   return item;
 }
 
+function ensureCatalog() {
+  if (!catalogLoaded) refresh();
+}
+
 function refresh() {
   let topicReferences;
   ({ notes, tags, works, relations, topics = [], topicReferences = [] } = call('list'));
+  catalogLoaded = true;
   tagIndex = new Map(tags.map(tag => [tag.id, tag]));
   const topicIndex = new Map(topics.map(topic => [topic.id, topic]));
   memberships = new Map();
@@ -117,23 +233,48 @@ function refresh() {
     renderSyncButton();
     renderSyncFeedback();
   }
-  renderList();
-  renderWorks();
+  renderList(false);
+  renderWorks(false);
   timeline.update(mobileTimelineRows(works, notes, tags));
 }
-function renderList() {
+function setListPage(name, rows, empty, reset) {
+  const list = listPages[name];
+  list.rows = rows;
+  list.shown = Math.min(rows.length, reset ? batchSize : Math.max(batchSize, list.shown));
+  list.host.replaceChildren(...(rows.length ? rows.slice(0, list.shown).map(list.card) : [el('li', empty)]));
+  if (reset) {
+    positions.delete(name);
+    if (screen === name) content.scrollTop = 0;
+  }
+}
+
+content.addEventListener('scroll', () => {
+  const list = listPages[screen];
+  if (!list || list.shown >= list.rows.length ||
+      content.scrollHeight - content.scrollTop - content.clientHeight > 240) return;
+  const end = Math.min(list.shown + batchSize, list.rows.length);
+  list.host.append(...list.rows.slice(list.shown, end).map(list.card));
+  list.shown = end;
+}, { passive: true });
+
+function renderList(reset = true) {
   const query = $('search').value;
   const visible = filterKnowledge(notes, { query, sort: $('knowledge-sort').value,
     selected: knowledgeFilters, tags: tagIndex, memberships });
   const active = updateFilterButton('knowledge-filter', knowledgeFilters);
   $('knowledge-summary').textContent = `${active ? '筛选结果' : '全部知识'} · ${visible.length} 条`;
-  $('notes').replaceChildren(...(visible.length ? visible.map(knowledgeCard) :
-    [el('li', query.trim() || active ? '没有匹配的知识' : '暂无知识')]));
+  setListPage('catalog', visible, query.trim() || active ? '没有匹配的知识' : '暂无知识', reset);
 }
 
 function knowledgeCard(note) {
-  const item = listEntry(note.title?.trim() || (note.text ? '' : label(note)), [],
-    () => openDetail('knowledge', note.id));
+  return noteCard(note, {
+    fallback: label(note), open: () => openDetail('knowledge', note.id),
+    date: (note.updatedAt || note.createdAt)?.slice(0, 10), status: queueLabel(note), index: tagIndex,
+    topicTitles: (memberships.get(note.id) ?? []).map(topic => topic.title).filter(Boolean),
+  });
+}
+function noteCard(note, { fallback, open, date, status, index, topicTitles = [] }) {
+  const item = listEntry(note.title?.trim() || (note.text ? '' : fallback), [], open);
   const button = item.firstChild;
   if (note.text) {
     const excerpt = el('span', note.text.replace(/\s+/g, ' ').slice(0, 300));
@@ -142,17 +283,7 @@ function knowledgeCard(note) {
   }
   const chips = el('span');
   chips.className = 'tag-chips';
-  for (const id of note.tagIds ?? []) {
-    const tag = tagIndex.get(id);
-    if (!tag) continue;
-    let hash = 0;
-    for (const char of tagRoot(tag, tagIndex)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
-    const chip = el('span', tag.name);
-    chip.className = 'tag-chip';
-    chip.dataset.tone = hash % 4;
-    chips.append(chip);
-  }
-  const date = (note.updatedAt || note.createdAt)?.slice(0, 10);
+  chips.append(...tagChips(note.tagIds, index));
   if (chips.childElementCount || date) {
     const metadata = el('span');
     metadata.className = 'card-metadata';
@@ -164,20 +295,29 @@ function knowledgeCard(note) {
     }
     button.append(metadata);
   }
-  const topicTitles = (memberships.get(note.id) ?? []).map(topic => topic.title).filter(Boolean);
   if (topicTitles.length) button.append(el('small', topicTitles.join(' · ')));
-  if (note.queueStatus) {
-    const queue = el('small', queueLabel(note));
+  if (status) {
+    const queue = el('small', status);
     queue.className = 'queue-label';
     button.append(queue);
   }
   return item;
 }
-function tagNames(ids = []) {
-  return ids.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean).join(' · ');
+function tagChips(ids, index = tagIndex) {
+  const chips = [];
+  for (const id of ids ?? []) {
+    const tag = index.get(id);
+    if (!tag) continue;
+    let hash = 0;
+    for (const char of tagRoot(tag, index)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+    const chip = el('span', tag.name);
+    chip.className = 'tag-chip';
+    chip.dataset.tone = hash % 4;
+    chips.push(chip);
+  }
+  return chips;
 }
 
-const experienceDate = work => work.experience?.endedOn ?? work.experience?.startedOn ?? '';
 function experienceText(work) {
   const { startedOn, endedOn, lastExperiencedOn, durationMinutes } = work.experience ?? {};
   return [
@@ -186,18 +326,18 @@ function experienceText(work) {
   ].filter(Boolean).join(' · ');
 }
 
-function renderWorks() {
+function workCard(work) {
+  return listEntry(work.title,
+    [[work.type, experienceText(work)].filter(Boolean).join(' · '), work.notes],
+    () => openDetail('work', work.id));
+}
+
+function renderWorks(reset = true) {
   const query = $('work-search').value;
-  const visible = works.filter(work => (!workFilters.types.size || workFilters.types.has(work.type)) &&
-    matchesText(query, [work.title, work.type, work.synopsis, work.notes]));
+  const visible = filterWorks(works, { query, sort: $('work-sort').value, types: workFilters.types });
   const active = updateFilterButton('work-filter', workFilters);
   $('work-summary').textContent = `${active ? '筛选结果' : '全部作品'} · ${visible.length} 项`;
-  visible.sort((a, b) => experienceDate(b).localeCompare(experienceDate(a)));
-  $('work-list').replaceChildren(...(visible.length
-    ? visible.map(work => listEntry(work.title,
-      [[work.type, experienceText(work)].filter(Boolean).join(' · '), work.notes],
-      () => openDetail('work', work.id)))
-    : [el('li', query.trim() || active ? '没有匹配的作品' : '暂无作品')]));
+  setListPage('works', visible, query.trim() || active ? '没有匹配的作品' : '暂无作品', reset);
 }
 
 function related(host, keys) {
@@ -235,6 +375,7 @@ function readWork(id) {
 }
 
 function openDetail(kind, id) {
+  ensureCatalog();
   const previous = { screen, id: activeId, scroll: content.scrollTop };
   positions.set(screen, content.scrollTop);
   positions.delete(kind === 'work' ? 'work-reader' : 'reader');
@@ -247,7 +388,12 @@ function read(id) {
   current = call('get', { id });
   activeId = id;
   $('read-title').textContent = label(current);
-  $('read-tags').textContent = [tagNames(current.tagIds), queueLabel(current)].filter(Boolean).join(' · ');
+  const chips = tagChips(current.tagIds);
+  $('read-tags').replaceChildren(...chips);
+  $('read-tags').hidden = !chips.length;
+  const queue = queueLabel(current);
+  $('read-queue').textContent = queue ?? '';
+  $('read-queue').hidden = !queue;
   $('body').innerHTML = renderPersonalDocument(current.document, name => assetPath(id) + '/' + name);
   related($('knowledge-related'), ['knowledge:' + id]);
   view('reader');
@@ -281,26 +427,28 @@ function updateFilterButton(id, filters) {
 }
 
 const filterDialog = $('filters');
+const activeFilters = () => filterPage === 'works' ? workFilters : filterPage === 'journal' ? journalFilters : knowledgeFilters;
 function filterOption(group, id, name) {
   const input = el('input');
   input.type = 'checkbox';
   input.name = group;
   input.value = id;
-  input.checked = (filterPage === 'works' ? workFilters : knowledgeFilters)[group].has(id);
+  input.checked = activeFilters()[group].has(id);
   const label = el('label');
   label.append(input, name);
   return label;
 }
 
-function tagFilterTree(parent) {
+function tagFilterTree(parent, rows = tags) {
   const list = el('ul');
-  for (const tag of tags.filter(tag => tag.parentId === parent)) {
+  for (const tag of rows.filter(tag => tag.parentId === parent)) {
     const item = el('li');
     const option = filterOption('tags', tag.id, tag.name);
-    const children = tagFilterTree(tag.id);
+    const children = tagFilterTree(tag.id, rows);
     if (children.childElementCount) {
       const branch = el('details');
       const toggle = el('summary', '下级标签');
+      toggle.setAttribute('aria-label', tag.name + '的下级标签');
       branch.append(toggle, children);
       item.append(option, branch);
     } else item.append(option);
@@ -313,14 +461,18 @@ function openFilters(name) {
   filterPage = name;
   filterDialog.returnValue = 'cancel';
   const fields = $('filter-fields');
+  $('filter-manage-tags').hidden = name !== 'journal';
   if (name === 'works') {
     const types = [...new Set(works.map(work => work.type).filter(Boolean))].sort();
     fields.replaceChildren(el('h3', '作品类型'),
       ...types.map(type => filterOption('types', type, type)));
   } else {
-    fields.replaceChildren(el('h3', '专题'),
-      ...topics.map(topic => filterOption('topics', topic.id, topic.title)),
-      filterOption('topics', '', '未收录知识'), el('h3', '层级标签'), tagFilterTree(null));
+    const quick = el('div');
+    quick.className = 'quick-filters';
+    const journalPage = name === 'journal';
+    quick.append(filterOption('tags', '', journalPage ? '无标签手记' : '无标签知识'));
+    if (!journalPage) quick.append(filterOption('topics', '', '未收录专题的知识'));
+    fields.replaceChildren(quick, el('h3', '标签树'), tagFilterTree(null, journalPage ? journalTags : tags));
   }
   filterDialog.showModal();
 }
@@ -330,16 +482,19 @@ $('filter-reset').onclick = () => {
 };
 filterDialog.onclose = () => {
   if (filterDialog.returnValue !== 'apply') return;
-  const filters = filterPage === 'works' ? workFilters : knowledgeFilters;
+  const filters = activeFilters();
   const values = new FormData(filterDialog.querySelector('form'));
   for (const group of Object.keys(filters)) filters[group] = new Set(values.getAll(group));
   if (filterPage === 'works') renderWorks();
+  else if (filterPage === 'journal') journal.draw();
   else renderList();
   content.scrollTop = 0;
 };
+$('filter-manage-tags').onclick = () => { filterDialog.close('cancel'); journal.manageTags(); };
 $('knowledge-filter').onclick = () => openFilters('catalog');
 $('work-filter').onclick = () => openFilters('works');
 $('knowledge-sort').onchange = () => { renderList(); content.scrollTop = 0; };
+$('work-sort').onchange = () => { renderWorks(); content.scrollTop = 0; };
 const selected = () => [...$('tags').querySelectorAll('input:checked')].map(input => input.value);
 function renderTags(values) {
   const rows = tagRows();
@@ -358,6 +513,51 @@ function renderTags(values) {
 function draftValue() {
   return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
 }
+
+function bindDraftTools(section) {
+  const tools = section.querySelector('.mobile-draft-tools');
+  const format = section.querySelector('.mobile-draft-format');
+  const toggle = section.querySelector('.mobile-draft-toggle');
+  let open = false;
+  let viewportWidth = 0;
+  let viewportHeight = 0;
+
+  function update() {
+    if (section.hidden) return;
+    if (innerWidth !== viewportWidth) {
+      viewportWidth = innerWidth;
+      viewportHeight = innerHeight;
+    }
+    viewportHeight = Math.max(viewportHeight, innerHeight);
+    const compact = viewportHeight - innerHeight > 100 || content.scrollTop > 0;
+    if (!compact) open = false;
+    tools.toggleAttribute('data-compact', compact);
+    toggle.hidden = !compact;
+    format.hidden = compact && !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? '正文格式 ▴' : '正文格式 ▾';
+  }
+
+  content.addEventListener('scroll', update, { passive: true });
+  window.addEventListener('resize', update);
+  toggle.addEventListener('pointerdown', event => event.preventDefault());
+  toggle.onclick = () => { open = !open; update(); };
+  section.addEventListener('beforeinput', () => {
+    if (!open) return;
+    open = false;
+    update();
+  });
+  return {
+    mount(toolbar) {
+      format.replaceChildren(toolbar);
+      open = false;
+      update();
+    },
+  };
+}
+
+const knowledgeDraftTools = bindDraftTools($('draft'));
+
 function openDraft(note) {
   if (syncBusy || syncState.readonly && note.revision && !editablePending(note)) throw new Error('同步副本或等待确认的知识只读');
   positions.set(screen, content.scrollTop);
@@ -378,12 +578,7 @@ function openDraft(note) {
     discard: async name => { call(syncState.readonly ? 'outboxDiscard' : 'discard', { id, name }); authorization.delete(name); },
     async upload(file) {
       if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('无法读取图片'));
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.readAsDataURL(file);
-      });
+      const data = await imageData(file);
       const image = call(syncState.readonly ? 'outboxUpload' : 'upload', { id, mime: file.type, data });
       authorization.set(image.name, image.attachmentId);
       return image;
@@ -391,6 +586,7 @@ function openDraft(note) {
     onError: report,
   });
   editor.setDocument(note.document);
+  knowledgeDraftTools.mount($('editor').querySelector('.rich-toolbar'));
   baseline = JSON.stringify(draftValue());
 }
 function closeDraft() {
@@ -408,16 +604,18 @@ function hasBody(node) {
   return node.type === 'image' || Boolean(node.text?.trim()) || node.content?.some(hasBody);
 }
 
-$('new').onclick = attempt(() => openDraft({ id: crypto.randomUUID(), revision: null }));
+$('new').onclick = attempt(() => screen === 'journal' ? journal.create() : openDraft({ id: crypto.randomUUID(), revision: null }));
 $('search').oninput = renderList;
 $('work-search').oninput = renderWorks;
 for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
   if (event.target.closest('a')) event.preventDefault();
 };
-$('back').onclick = $('work-back').onclick = attempt(backDetail);
-$('edit').onclick = attempt(() => openDraft(current));
-$('cancel').onclick = attempt(closeDraft);
+$('back').onclick = attempt(() => screen === 'journal' ? journal.back() : screen === 'draft' ? closeDraft() : backDetail());
+$('work-back').onclick = attempt(backDetail);
+$('edit').onclick = attempt(() => screen === 'journal' ? journal.edit() : openDraft(current));
+$('cancel').onclick = attempt(() => screen === 'journal' ? journal.cancel() : closeDraft());
 $('remove').onclick = attempt(() => {
+  if (screen === 'journal') return journal.remove();
   if (!confirm('删除这条知识？')) return;
   call(syncState.readonly ? 'outboxDelete' : 'delete', { id: current.id, revision: current.revision });
   refresh();
@@ -436,6 +634,7 @@ $('tag-add').onclick = attempt(() => {
   $('tag-name').value = '';
 });
 $('save').onclick = attempt(async () => {
+  if (screen === 'journal') return journal.submit();
   if (saving) return;
   if (editor.pending()) throw new Error('请等待图片处理完成');
   const draft = draftValue();
@@ -464,7 +663,8 @@ $('import').onclick = attempt(() => {
   call('import');
 });
 $('backup').addEventListener('click', () => { $('library-menu').open = false; });
-for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(() => {
+for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(async () => {
+  if (journal.editing() && !await journal.cancel()) return;
   if (screen === 'sync' && syncBusy) return;
   if (screen === 'draft' && !closeDraft()) return;
   if (Object.hasOwn(pages, screen)) positions.set(screen, content.scrollTop);
@@ -479,6 +679,11 @@ window.chronicleBack = () => {
     return true;
   }
   if ($('library-menu').open) { $('library-menu').open = false; return true; }
+  if (screen === 'journal') {
+    const back = journal.back();
+    if (back instanceof Promise) void back.catch(report);
+    if (back) return true;
+  }
   if (Object.hasOwn(pages, screen)) return false;
   try {
     if (screen === 'draft') closeDraft();
@@ -492,7 +697,7 @@ window.chronicleBackupResult = ok => {
 function refreshSync() {
   syncState = call('syncStatus');
   renderSyncButton();
-  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。电脑上的已有记录在手机上只读，离线新稿可编辑并稍后提交。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识支持离线新增。手记支持离线新增、编辑和删除，重连后可提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
       syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
@@ -503,7 +708,7 @@ function refreshSync() {
   $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 
-const pendingCount = () => notes.filter(note => note.queueStatus).length;
+const pendingCount = () => journalPending + notes.filter(note => note.queueStatus).length;
 function renderSyncButton() {
   const button = $('sync-quick');
   const count = pendingCount();
@@ -527,7 +732,7 @@ function renderSyncFeedback() {
   const pending = count ? `${count} 条待同步` : '';
   const text = (feedback ? [feedback, !syncBusy && syncTone === 'error' ? last : ''] : [pending, last])
     .filter(Boolean).join(' · ');
-  host.hidden = !text || !(Object.hasOwn(pages, screen) || screen === 'sync');
+  host.hidden = !text || screen === 'journal' && journalPane !== 'list' || document.body.classList.contains('editing') || !(Object.hasOwn(pages, screen) || screen === 'sync');
   host.dataset.state = syncTone;
   host.replaceChildren(text);
   if (feedback && syncTone === 'error' && screen !== 'sync') {
@@ -543,6 +748,7 @@ function setSyncFeedback(text, tone = '') {
 }
 
 function openSyncSettings() {
+  if (journal.editing()) throw new Error('请先处理未保存手记');
   positions.set(screen, content.scrollTop);
   refreshSync();
   view('sync');
@@ -555,7 +761,7 @@ $('sync-quick').onclick = attempt(() => {
 $('sync-back').onclick = attempt(() => { if (!syncBusy) view(page); });
 function beginSync(operation, payload) {
   if (syncBusy) return;
-  if (editor) throw new Error('请先处理未保存草稿');
+  if (editor || journal.editing()) throw new Error('请先处理未保存草稿');
   try { call(operation, payload); }
   catch (error) { setSyncFeedback(error.message, 'error'); return; }
   syncBusy = true;
@@ -573,6 +779,7 @@ window.chronicleSyncError = message => {
   syncBusy = false;
   refreshSync();
   refreshAfterSync();
+  void refreshJournal().catch(report);
   const uploaded = notes.some(note => note.queueStatus === 'uploaded');
   const unknown = notes.some(note => note.queueStatus === 'unknown');
   const detail = uploaded ? '已有知识上传，手机副本尚待更新。' :
@@ -583,13 +790,15 @@ window.chronicleSyncProgress = message => { setSyncFeedback(message); };
 window.chronicleSyncResult = async result => {
   try {
     if (result === 'ready') {
-      if (editor) throw new Error('有未保存草稿，无法替换资料');
+      if (editor || journal.editing()) throw new Error('有未保存草稿，无法替换资料');
       await validateStaged('syncNext');
       call('syncCommit');
     }
     syncBusy = false;
     refreshSync();
     if (result === 'paired') { setSyncFeedback('配对成功，可以开始同步'); return; }
+    await refreshJournal();
+    if (screen === 'journal') journal.showList();
     const detailRemoved = refreshAfterSync();
     const remaining = pendingCount();
     const time = syncState.last ? new Date(syncState.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
@@ -638,7 +847,7 @@ window.chronicleImportReady = async ready => {
   try {
     status.textContent = '正在校验正文和图片授权…';
     await validateStaged('importNext');
-    if (screen === 'draft') throw new Error('请先退出编辑，再导入备份');
+    if (screen === 'draft' || journal.editing()) throw new Error('请先退出编辑，再导入备份');
     if (!confirm('将桌面快照导入当前空库？手机更改不会写回电脑。')) {
       call('importCancel');
       status.textContent = '已取消导入';
@@ -655,4 +864,9 @@ window.chronicleImportReady = async ready => {
     report(error);
   }
 };
-try { refreshSync(); refresh(); view(page); } catch (error) { report(error); }
+try {
+  ({ works, notes, journalPending } = call('listWorks'));
+  refreshSync();
+  renderWorks();
+  view(page);
+} catch (error) { report(error); }

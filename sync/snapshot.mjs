@@ -31,7 +31,7 @@ export function snapshot(file) {
     const tables = {};
     for (const [name, columns] of Object.entries(spec.tables)) {
       const select = name === 'images'
-        ? 'SELECT id, mime, length(bytes) AS size FROM images WHERE id IN (SELECT image_id FROM document_images) ORDER BY id'
+        ? 'SELECT id, mime, length(bytes) AS size FROM images WHERE id IN (SELECT image_id FROM document_images UNION SELECT image_id FROM journal_images) ORDER BY id'
         : 'SELECT ' + columns.join(',') + ' FROM ' + name + ' ORDER BY ' + primary[name];
       tables[name] = db.prepare(select).all().map(row => columns.map(column => row[column]));
     }

@@ -6,11 +6,15 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>Chronicle</title>
   <link rel="stylesheet" href="notes.css">
+  <link rel="stylesheet" href="journal.css">
+  <link rel="stylesheet" href="knowledge.css">
   <link rel="stylesheet" href="mobile.css">
   <script type="module" src="mobile.mjs"></script>
 </head>
 <body>
-  <header class="app-header"><h1 id="page-title">作品库</h1>
+  <header class="app-header"><button id="back" hidden>‹ 返回</button><h1 id="page-title">作品库</h1>
+    <div id="reader-actions" hidden><button id="edit">编辑</button><button id="remove">删除</button></div>
+    <div id="draft-actions" hidden><button id="save">保存</button><button id="cancel">取消</button></div>
     <button id="sync-quick"><span id="sync-icon" aria-hidden="true">↻</span> <span id="sync-label">同步</span><span id="sync-count" hidden></span></button>
     <button id="new" aria-label="新增知识" hidden>＋</button>
     <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
@@ -36,7 +40,11 @@
     <section id="works">
       <div class="search-row"><input id="work-search" type="search" placeholder="搜索作品…" aria-label="搜索作品">
         <button id="work-filter">筛选</button></div>
-      <p class="list-summary" id="work-summary"></p>
+      <div class="list-summary"><span id="work-summary"></span>
+        <select id="work-sort" aria-label="作品排序">
+          <option value="recent">最近体验</option><option value="oldest">最早体验</option><option value="title">作品名称</option>
+        </select>
+      </div>
       <ul class="catalog" id="work-list"></ul>
     </section>
     <section id="work-reader" hidden>
@@ -64,29 +72,36 @@
       <form method="dialog">
         <h2 id="filters-title">筛选</h2>
         <div id="filter-fields"></div>
-        <footer><button type="button" id="filter-reset">重置</button><button value="cancel">取消</button><button value="apply" id="filter-apply">应用</button></footer>
+        <footer><button type="button" id="filter-manage-tags" hidden>管理标签</button><button type="button" id="filter-reset">重置</button><button value="cancel">取消</button><button value="apply" id="filter-apply">应用</button></footer>
       </form>
     </dialog>
+    <section id="journal" hidden></section>
     <section id="reader" hidden>
-      <button id="back">返回</button><h2 id="read-title"></h2>
-      <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
-      <footer><button id="remove">删除</button><button id="edit">编辑</button></footer>
+      <h2 id="read-title"></h2>
+      <p id="read-tags" class="tag-chips" hidden></p><p id="read-queue" class="queue-label" hidden></p>
+      <article class="note-preview" id="body"></article><div id="knowledge-related"></div>
     </section>
     <section id="draft" hidden>
-      <label>标题（可选）<input id="title" maxlength="180"></label>
+      <div id="draft-tools" class="mobile-draft-tools">
+        <div id="draft-tools-row" class="mobile-draft-row">
+          <input id="title" maxlength="180" aria-label="标题（可选）" placeholder="标题（可选）">
+          <button type="button" id="draft-tools-toggle" class="mobile-draft-toggle" aria-expanded="false" aria-controls="draft-format" hidden>正文格式 ▾</button>
+        </div>
+        <div id="draft-format" class="mobile-draft-format"></div>
+      </div>
       <div id="editor"></div>
       <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       <details><summary>标签</summary><div id="tags"></div>
         <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
           <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
       </details>
-      <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
     </section>
   </main>
   <nav class="bottom-nav" aria-label="主要页面">
     <button data-page="works" aria-current="page"><span aria-hidden="true">▤</span>作品库</button>
     <button data-page="timeline"><span aria-hidden="true">◷</span>时间轴</button>
     <button data-page="catalog"><span aria-hidden="true">▧</span>知识库</button>
+    <button data-page="journal"><span aria-hidden="true">✎</span>人生手记</button>
   </nav>
 </body>
 </html>

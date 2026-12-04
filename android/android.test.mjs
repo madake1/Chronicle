@@ -15,9 +15,25 @@ import { layoutTimeline } from '../public/timeline-layout.mjs';
 import { formatYear } from '../public/chronology.mjs';
 import { mobileTimelineRows } from './web/timeline.mjs';
 import { generateSnapshot } from './synthetic-snapshot.mjs';
-import { filterKnowledge, matchesText, tagRoot } from './web/catalog.mjs';
+import { filterKnowledge, filterWorks, matchesText, tagRoot } from './web/catalog.mjs';
 
 const execute = promisify(execFile);
+
+test('mobile works combine type and search with date and name sorting', () => {
+  const works = [
+    { title: 'Book 12', type: '小说' },
+    { title: 'Book 10', type: '小说', experience: { startedOn: '2020-01-01', endedOn: '2026-01-01' } },
+    { title: 'Book 2', type: '小说', experience: { lastExperiencedOn: '2025-01-01' } },
+    { title: 'Game', type: '游戏', synopsis: 'Book', experience: { startedOn: '2024-01-01' } },
+  ];
+  const types = new Set(['小说']);
+  const titles = sort => filterWorks(works, { query: 'book', sort, types }).map(work => work.title);
+  assert.deepEqual(titles('recent'), ['Book 10', 'Book 2', 'Book 12']);
+  assert.deepEqual(titles('oldest'), ['Book 2', 'Book 10', 'Book 12']);
+  assert.deepEqual(titles('title'), ['Book 2', 'Book 10', 'Book 12']);
+  types.add('游戏');
+  assert.deepEqual(titles('oldest'), ['Game', 'Book 2', 'Book 10', 'Book 12']);
+});
 
 test('mobile catalog combines topic and descendant tags with multilingual offline search', () => {
   const tags = new Map([
@@ -45,6 +61,30 @@ test('mobile catalog combines topic and descendant tags with multilingual offlin
   assert.equal(matchesText('', []), true);
   assert.equal(tagRoot(tags.get('child'), tags), 'parent');
 });
+test('untagged knowledge includes empty or stale tag references and combines with topic and search', () => {
+  const tags = new Map([['valid', { id: 'valid', name: '旅行' }]]);
+  const notes = [
+    { id: 'draft', title: '城市笔记', queueStatus: 'draft', tagIds: ['stale'] },
+    { id: 'empty', title: '城市资料' },
+    { id: 'tagged', title: '城市漫游', tagIds: ['valid', 'stale'] },
+  ];
+  const memberships = new Map([['empty', [{ id: 'city' }]]]);
+  const selected = { tags: new Set(['']), topics: new Set() };
+  const search = query => filterKnowledge(notes, { query, sort: 'createdAt', selected, tags, memberships }).map(note => note.id);
+  assert.deepEqual(search('城市'), ['draft', 'empty']);
+  assert.deepEqual(search('资料'), ['empty']);
+  selected.topics.add('');
+  assert.deepEqual(search('城市'), ['draft']);
+  selected.tags.add('valid');
+  assert.deepEqual(search('城市'), ['draft', 'tagged']);
+  selected.tags.delete('valid');
+  notes[0].tagIds.push('valid');
+  assert.deepEqual(search('城市'), []);
+  selected.tags.clear();
+  selected.topics.clear();
+  assert.deepEqual(search('城市'), ['draft', 'empty', 'tagged']);
+});
+
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
 
 test('Android web assets and migrated SQLite fixture round-trip through desktop validation and restore', async () => {
@@ -53,7 +93,7 @@ test('Android web assets and migrated SQLite fixture round-trip through desktop 
     const assets = join(root, 'assets');
     await execute(process.execPath, ['android/build-web.mjs', assets]);
     const names = (await readdir(assets)).sort();
-    assert.deepEqual(names, ['index.html', 'mobile.css', 'mobile.mjs', 'notes.css', 'schema.json', 'sync-spec.json', 'third-party-notices.txt']);
+    assert.deepEqual(names, ['index.html', 'journal.css', 'knowledge.css', 'mobile.css', 'mobile.mjs', 'notes.css', 'schema.json', 'sync-spec.json', 'third-party-notices.txt']);
     assert.match(await readFile(join(assets, 'third-party-notices.txt'), 'utf8'), /@tiptap\/core 3\.35\.1/);
     const { version, migrations } = JSON.parse(await readFile(join(assets, 'schema.json'), 'utf8'));
     const database = join(root, 'fixture.sqlite');

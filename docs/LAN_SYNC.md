@@ -1,6 +1,6 @@
 # 家庭局域网手动同步
 
-当前 V10 日常操作见 [维护指南](MAINTENANCE.md)。本文的协议和实测主要记录 alpha.3 只读阶段；alpha.4 的离线新增、上传与回执见 [alpha.4 设计与验收](LAN_SYNC_ALPHA4_DESIGN.md)。
+当前 V10 日常操作及协议 2、schema 4 的升级说明见 [维护指南](MAINTENANCE.md#人生手记与版本升级)。本文的协议和实测主要记录 alpha.3 只读阶段；alpha.4 的离线新增、上传与回执见 [alpha.4 设计与验收](LAN_SYNC_ALPHA4_DESIGN.md)。
 
 电脑 Node.js + SQLite 是唯一权威端。手机继续用 Java、WebView 和 SQLite，手动下载完整只读副本。旧版手机本地数据留在原库，初次同步仅接受空库，已有内容时可先导出。测试一律使用合成资料。PR #22 保留研究成果。
 

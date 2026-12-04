@@ -146,14 +146,14 @@ final class Library extends SQLiteOpenHelper {
     private static void sweep(SQLiteDatabase db) {
         db.execSQL("DELETE FROM draft_images WHERE expires_at <= ?", new Object[]{System.currentTimeMillis()});
         db.execSQL("DELETE FROM images WHERE NOT EXISTS (SELECT 1 FROM document_images WHERE image_id = images.id) " +
-                "AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id = images.id)");
+                "AND NOT EXISTS (SELECT 1 FROM journal_images WHERE image_id = images.id) AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id = images.id)");
     }
 
-    private interface Write {
+    interface Write {
         JSONObject run(SQLiteDatabase db) throws Exception;
     }
 
-    private JSONObject transaction(Write action) throws Exception {
+    JSONObject transaction(Write action) throws Exception {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -203,12 +203,6 @@ final class Library extends SQLiteOpenHelper {
             JSONObject note = notes.getJSONObject(index);
             note.put("tagIds", selections.getOrDefault(note.getString("id"), new JSONArray()));
         }
-        JSONArray works = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT works.id, metadata, documents.id FROM works LEFT JOIN documents " +
-                "ON documents.work_id = works.id ORDER BY works.position", null)) {
-            while (cursor.moveToNext()) works.put(new JSONObject(cursor.getString(1))
-                    .put("id", cursor.getString(0)).put("hasNote", !cursor.isNull(2)));
-        }
         JSONArray relations = new JSONArray();
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
@@ -222,8 +216,18 @@ final class Library extends SQLiteOpenHelper {
                 "WHERE knowledge_id IS NOT NULL", null)) {
             while (cursor.moveToNext()) topicReferences.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags).put("works", works).put("relations", relations)
+        return new JSONObject().put("notes", notes).put("tags", tags).put("works", listWorks()).put("relations", relations)
                 .put("topics", topics).put("topicReferences", topicReferences);
+    }
+
+    JSONArray listWorks() throws Exception {
+        JSONArray works = new JSONArray();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT works.id, metadata, documents.id FROM works LEFT JOIN documents " +
+                "ON documents.work_id = works.id ORDER BY works.position", null)) {
+            while (cursor.moveToNext()) works.put(new JSONObject(cursor.getString(1))
+                    .put("id", cursor.getString(0)).put("hasNote", !cursor.isNull(2)));
+        }
+        return works;
     }
 
     JSONObject workNote(String id) throws Exception {
@@ -293,9 +297,24 @@ final class Library extends SQLiteOpenHelper {
         require(Objects.equals(actual, expected), "资料已被修改，请保留草稿并重新打开");
     }
 
-    JSONObject save(JSONObject input) throws Exception {
+    static String journalOwner(String id) throws UserError {
+        require(id.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"), "手记标识无效");
+        return "journal:" + id;
+    }
+
+    static String journalDate(JSONObject input) throws Exception {
+        String date = input.getString("date");
+        require(date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && !date.startsWith("0000"), "手记日期无效");
+        try { java.time.LocalDate.parse(date); }
+        catch (java.time.DateTimeException error) { throw new UserError("手记日期无效"); }
+        return date;
+    }
+
+    JSONObject save(JSONObject input) throws Exception { return save(input, false); }
+
+    JSONObject save(JSONObject input, boolean journal) throws Exception {
         String id = input.getString("id");
-        String key = owner(id);
+        String key = journal ? journalOwner(id) : owner(id);
         String expected = input.isNull("revision") ? null : input.getString("revision");
         String title = input.getString("title").trim();
         JSONObject body = input.getJSONObject("document");
@@ -308,14 +327,33 @@ final class Library extends SQLiteOpenHelper {
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         for (int index = 0; index < inputTags.length(); index++) tags.add(inputTags.getString(index));
         return transaction(db -> {
-            checkRevision(db, key, expected);
+            if (journal) require(Objects.equals(expected, scalar(db, "SELECT revision FROM journal WHERE id = ?", id)),
+                    "手记已变更，请重新打开后核对");
+            else checkRevision(db, key, expected);
             for (Map.Entry<String, String> image : images.entrySet()) {
-                String grant = scalar(db, "SELECT image_id FROM document_images WHERE document_id = ? AND name = ? " +
+                String grant = scalar(db, imageLinkQuery(journal) +
                         "UNION ALL SELECT image_id FROM draft_images WHERE owner_key = ? AND name = ? AND expires_at > ?",
-                        key, image.getKey(), key, image.getKey(), Long.toString(System.currentTimeMillis()));
+                        journal ? id : key, image.getKey(), key, image.getKey(), Long.toString(System.currentTimeMillis()));
                 require(image.getValue().equals(grant), "正文附件引用与授权不一致");
             }
             String now = Instant.now().toString();
+            if (journal) {
+                byte[] revision = new byte[32];
+                RANDOM.nextBytes(revision);
+                String current = hex(revision);
+                require(tags.size() == inputTags.length() && tags.size() <= 128, "手记标签无效");
+                db.execSQL("INSERT INTO journal VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET " +
+                                "title=excluded.title,date=excluded.date,updated_at=excluded.updated_at,revision=excluded.revision,body=excluded.body",
+                        new Object[]{id, title, journalDate(input), now, now, current, encoded});
+                db.execSQL("DELETE FROM journal_entry_tags WHERE entry_id = ?", new Object[]{id});
+                int position = 0;
+                for (String tag : tags) db.execSQL("INSERT INTO journal_entry_tags VALUES (?, ?, ?)", new Object[]{id, tag, position++});
+                db.execSQL("DELETE FROM journal_images WHERE entry_id = ?", new Object[]{id});
+                for (var image : images.entrySet()) db.execSQL("INSERT INTO journal_images VALUES (?, ?, ?)",
+                        new Object[]{id, image.getKey(), image.getValue()});
+                db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
+                return new JSONObject().put("revision", current);
+            }
             String previous = scalar(db, "SELECT metadata FROM knowledge WHERE id = ?", id);
             JSONObject metadata = previous == null ? new JSONObject().put("createdAt", now) : new JSONObject(previous);
             metadata.put("updatedAt", now).put("title", title);
@@ -354,8 +392,10 @@ final class Library extends SQLiteOpenHelper {
         });
     }
 
-    JSONObject upload(JSONObject input) throws Exception {
-        String key = owner(input.getString("id"));
+    JSONObject upload(JSONObject input) throws Exception { return upload(input, false); }
+
+    JSONObject upload(JSONObject input, boolean journal) throws Exception {
+        String key = journal ? journalOwner(input.getString("id")) : owner(input.getString("id"));
         Upload image = decodeUpload(input);
         return transaction(db -> {
             db.execSQL("INSERT OR IGNORE INTO images VALUES (?, ?, ?)", new Object[]{image.hash, image.mime, image.bytes});
@@ -391,8 +431,10 @@ final class Library extends SQLiteOpenHelper {
         return new Upload(name, hash, mime, bytes);
     }
 
-    JSONObject discard(JSONObject input) throws Exception {
-        String key = owner(input.getString("id"));
+    JSONObject discard(JSONObject input) throws Exception { return discard(input, false); }
+
+    JSONObject discard(JSONObject input, boolean journal) throws Exception {
+        String key = journal ? journalOwner(input.getString("id")) : owner(input.getString("id"));
         return transaction(db -> {
             db.execSQL("DELETE FROM draft_images WHERE owner_key = ? AND name = ?", new Object[]{key, input.getString("name")});
             return new JSONObject();
@@ -409,13 +451,26 @@ final class Library extends SQLiteOpenHelper {
         return imageForOwner("work-note:" + id, name);
     }
 
+    Image journalImage(String id, String name) throws Exception {
+        return imageForOwner(journalOwner(id), name, id);
+    }
+
+    private static String imageLinkQuery(boolean journal) {
+        return journal ? "SELECT image_id FROM journal_images WHERE entry_id = ? AND name = ? " :
+                "SELECT image_id FROM document_images WHERE document_id = ? AND name = ? ";
+    }
+
     private Image imageForOwner(String key, String name) throws Exception {
+        return imageForOwner(key, name, null);
+    }
+
+    private Image imageForOwner(String key, String name, String journalId) throws Exception {
         require(name.matches(IMAGE_NAME), "无效的图片名称");
         SQLiteDatabase db = getReadableDatabase();
         try (Cursor cursor = db.rawQuery("SELECT id, mime, length(bytes) FROM images " +
-                "WHERE id = (SELECT image_id FROM document_images WHERE document_id = ? AND name = ? " +
+                "WHERE id = (" + imageLinkQuery(journalId != null) +
                 "UNION ALL SELECT image_id FROM draft_images WHERE owner_key = ? AND name = ? AND expires_at > ? LIMIT 1)",
-                new String[]{key, name, key, name, Long.toString(System.currentTimeMillis())})) {
+                new String[]{journalId == null ? key : journalId, name, key, name, Long.toString(System.currentTimeMillis())})) {
             if (!cursor.moveToFirst()) return null;
             String hash = cursor.getString(0);
             String mime = cursor.getString(1);

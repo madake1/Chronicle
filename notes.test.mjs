@@ -10,13 +10,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { unzipSync } from 'fflate';
 import { documentMarkdownExport, markdownDocument } from './personal-document.mjs';
+import { filterJournal } from './public/journal-ui.mjs';
 import { checkDocument } from './personal-document-schema.mjs';
 
 test('作品笔记、图片及导出通过本机 API 往返', async t => {
   const root = await mkdtemp(join(tmpdir(), 'chronicle-notes-'));
   let server;
   try {
-    for (const name of ['server.mjs', 'personal-library.mjs', 'personal-maintenance.mjs', 'personal-store.mjs', 'personal-document.mjs', 'personal-document-schema.mjs', 'runtime-config.mjs', 'knowledge.mjs','topics.mjs', 'spacetime.mjs', 'atlas-sources.mjs', 'note-storage.mjs', 'note-files.mjs', 'atomic-write.mjs', 'fixtures.json', 'public/experience.mjs', 'public/spacetime-projection.mjs']) {
+    for (const name of ['server.mjs', 'personal-library.mjs', 'personal-maintenance.mjs', 'personal-store.mjs', 'personal-document.mjs', 'personal-document-schema.mjs', 'runtime-config.mjs', 'knowledge.mjs', 'journal.mjs', 'topics.mjs', 'spacetime.mjs', 'atlas-sources.mjs', 'note-storage.mjs', 'note-files.mjs', 'atomic-write.mjs', 'fixtures.json', 'public/experience.mjs', 'public/spacetime-projection.mjs']) {
       await cp(new URL(name, import.meta.url), join(root, name));
     }
     await symlink(fileURLToPath(new URL('node_modules', import.meta.url)), join(root, 'node_modules'), 'junction');
@@ -105,6 +106,63 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     assert.deepEqual(Buffer.from(combined[`1 - 无年代作品/${image}`]), png);
     const otherPath = Object.keys(combined).find(name => name.startsWith('2 - ') && name.endsWith('/note.md'));
     assert.equal(Buffer.from(combined[otherPath]).toString(), '第二份笔记');
+
+    await t.test('手记日期、搜索、标签、修订与图片授权独立于知识库', async () => {
+      const base = '/api/journal';
+      const json = async url => (await request(url)).json();
+      const change = (url, method, payload) => request(url, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      assert.deepEqual(await json(base), { notes: [], tags: [] });
+      const makeTag = async (url, name, parentId = null) => {
+        const response = await change(url + '/tags', 'POST', { name, parentId });
+        assert.ok(response.ok);
+        return response.json();
+      };
+      const knowledgeTag = await makeTag('/api/knowledge', '归档');
+      const parent = await makeTag(base, '归档');
+      const child = await makeTag(base, '旧日记', parent.id);
+      assert.notEqual(parent.id, knowledgeTag.id);
+      const id = randomUUID(), old = randomUUID(), same = randomUUID();
+      const endpoint = base + '/' + id;
+      assert.equal((await request(endpoint + '/assets/' + name)).status, 404);
+      const attachment = await request(endpoint + '/assets', {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
+      });
+      assert.equal(attachment.status, 201);
+      const journalImage = await attachment.json();
+      assert.equal((await request(path + '/assets/' + journalImage.name)).status, 404);
+      const document = markdownDocument('**手记里的独有短语**\n\n![合成](./' + journalImage.path + ')',
+        alias => alias === journalImage.name ? journalImage.attachmentId : undefined);
+      const draft = { title: '', date: '1996-02-29', revision: null, tagIds: [child.id], document };
+      assert.equal((await put(endpoint, { ...draft, date: '1996-02-30' })).status, 400);
+      assert.equal((await put(endpoint, { ...draft, tagIds: [knowledgeTag.id] })).status, 400);
+      const created = await put(endpoint, draft);
+      assert.equal(created.status, 200);
+      const entry = await created.json();
+      assert.match((await json(endpoint)).html, /<strong>手记里的独有短语<\/strong>/);
+      assert.notEqual(entry.createdAt.slice(0, 10), entry.date);
+      assert.equal((await put(endpoint, draft)).status, 409);
+      assert.equal((await put(endpoint, { ...draft, title: '补录', revision: entry.revision })).status, 200);
+      const blank = { ...draft, tagIds: [], document: markdownDocument('') };
+      assert.equal((await put(base + '/' + same, blank)).status, 200);
+      assert.equal((await put(base + '/' + old, { ...blank, date: '1995-01-01' })).status, 200);
+      const { notes, tags } = await json(base);
+      assert.deepEqual(notes.map(note => note.id), [...[id, same].sort(), old]);
+      const searchTags = tags.map(tag => ({ ...tag, path: tag.name }));
+      assert.deepEqual(filterJournal(notes, searchTags, '独有短语', parent.id).map(note => note.id), [id]);
+      assert.deepEqual(filterJournal(notes, searchTags, '旧日记', '').map(note => note.id), [id]);
+      assert.deepEqual(filterJournal(notes, searchTags, '', 'untagged').map(note => note.id), [same, old]);
+      assert.deepEqual((await json('/api/knowledge?q=独有短语')).notes, []);
+      assert.equal((await change(base + '/tags/' + child.id, 'DELETE')).status, 200);
+      assert.deepEqual((await json(endpoint)).tagIds, [parent.id]);
+      assert.equal((await json('/api/knowledge')).tags.find(tag => tag.id === knowledgeTag.id)?.name, '归档');
+      const { revision } = await json(endpoint);
+      assert.equal((await change(endpoint, 'DELETE', { revision })).status, 200);
+      assert.equal((await request(endpoint + '/assets/' + journalImage.name)).status, 404);
+      assert.deepEqual(Buffer.from(await (await request(path + '/assets/' + name)).arrayBuffer()), png);
+      await change('/api/knowledge/tags/' + knowledgeTag.id, 'DELETE');
+    });
 
     const base = '/api/knowledge';
     const get = async route => {

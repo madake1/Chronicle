@@ -5,6 +5,7 @@ import { checkLibrary, backupLibrary, enableSyncAuthority, openLibrary, openLibr
   syncAuthority, transaction } from './personal-library.mjs';
 import { documentFormatVersion } from './personal-document.mjs';
 import { validatePersonalDocument } from './personal-document-schema.mjs';
+import { journalId, validJournalDate } from './journal.mjs';
 import { validateImage } from './note-files.mjs';
 import { locateData, lockData } from './runtime-config.mjs';
 
@@ -63,6 +64,25 @@ export function validatePersonalLibrary(db) {
     const aliases = new Map(links.all(row.id).map(link => [link.name, link.image_id]));
     const { attachments: used } = validatePersonalDocument(JSON.parse(row.body), name => aliases.get(name));
     if (used.size !== aliases.size) throw new Error('正文附件引用与授权不一致');
+  }
+  if (libraryVersion >= 4) {
+    const journalTags = new Map(db.prepare('SELECT id, parent_id FROM journal_tags').all().map(row => [row.id, row.parent_id]));
+    for (const initial of journalTags.keys()) {
+      const seen = new Set();
+      for (let id = initial; id !== null; id = journalTags.get(id)) {
+        if (seen.has(id) || !journalTags.has(id)) throw new Error('手记标签层级不一致');
+        seen.add(id);
+      }
+    }
+    const journalLinks = db.prepare('SELECT name, image_id FROM journal_images WHERE entry_id = ?');
+    for (const row of db.prepare('SELECT id, date, revision, body FROM journal').iterate()) {
+      if (!journalId.test(row.id) || !validJournalDate(row.date) || !/^[a-f0-9]{64}$/.test(row.revision)) {
+        throw new Error('手记元数据无效');
+      }
+      const aliases = new Map(journalLinks.all(row.id).map(link => [link.name, link.image_id]));
+      const { attachments } = validatePersonalDocument(JSON.parse(row.body), name => aliases.get(name));
+      if (attachments.size !== aliases.size) throw new Error('手记正文附件引用与授权不一致');
+    }
   }
   for (const { id, mime, bytes } of db.prepare('SELECT id, mime, bytes FROM images').iterate()) {
     if (id !== createHash('sha256').update(bytes).digest('hex')) throw new Error('图片散列校验失败');

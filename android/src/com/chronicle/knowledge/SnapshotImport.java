@@ -40,7 +40,9 @@ final class SnapshotImport implements AutoCloseable {
                     "UNION ALL SELECT id FROM documents WHERE work_id IS NOT NULL AND NOT EXISTS " +
                     "(SELECT 1 FROM relation_targets WHERE note_id = documents.id AND id = 'work-note:' || documents.work_id)");
             empty("SELECT id FROM documents WHERE format_version <> 2 OR length(revision) <> 64 OR revision GLOB '*[^0-9a-f]*'");
-            validateTags();
+            validateTags("tags");
+            validateTags("journal_tags");
+            validateJournal();
             validateImages();
         } catch (Exception error) {
             db.close();
@@ -87,14 +89,24 @@ final class SnapshotImport implements AutoCloseable {
         require(Library.scalar(db, sql) == null);
     }
 
-    private void validateTags() throws Exception {
+    private void validateTags(String table) throws Exception {
         Map<String, String> parents = new HashMap<>();
-        try (Cursor rows = db.rawQuery("SELECT id, parent_id FROM tags", null)) {
+        try (Cursor rows = db.rawQuery("SELECT id, parent_id FROM " + table, null)) {
             while (rows.moveToNext()) parents.put(rows.getString(0), rows.getString(1));
         }
         for (String id : parents.keySet()) {
             HashSet<String> visited = new HashSet<>();
             for (String next = id; next != null; next = parents.get(next)) require(parents.containsKey(next) && visited.add(next));
+        }
+    }
+
+    private void validateJournal() throws Exception {
+        try (Cursor rows = db.rawQuery("SELECT id,date,revision FROM journal", null)) {
+            while (rows.moveToNext()) {
+                Library.journalOwner(rows.getString(0));
+                Library.journalDate(new JSONObject().put("date", rows.getString(1)));
+                require(rows.getString(2).matches("[a-f0-9]{64}"));
+            }
         }
     }
 
@@ -128,11 +140,15 @@ final class SnapshotImport implements AutoCloseable {
     }
 
     JSONObject next(String after) throws Exception {
-        try (Cursor rows = db.rawQuery("SELECT id, body FROM documents WHERE id > ? ORDER BY id LIMIT 1", new String[]{after})) {
+        try (Cursor rows = db.rawQuery("SELECT id, body FROM (SELECT id, body FROM documents " +
+                "UNION ALL SELECT '~journal:' || id, body FROM journal) WHERE id > ? ORDER BY id LIMIT 1", new String[]{after})) {
             if (!rows.moveToFirst()) return new JSONObject().put("done", true);
             String id = rows.getString(0);
             JSONObject assets = new JSONObject();
-            try (Cursor links = db.rawQuery("SELECT name,image_id FROM document_images WHERE document_id = ?", new String[]{id})) {
+            boolean journal = id.startsWith("~journal:");
+            String sql = journal ? "SELECT name,image_id FROM journal_images WHERE entry_id = ?" :
+                    "SELECT name,image_id FROM document_images WHERE document_id = ?";
+            try (Cursor links = db.rawQuery(sql, new String[]{journal ? id.substring(9) : id})) {
                 while (links.moveToNext()) assets.put(links.getString(0), links.getString(1));
             }
             return new JSONObject().put("id", id).put("document", new JSONObject(rows.getString(1))).put("assets", assets);

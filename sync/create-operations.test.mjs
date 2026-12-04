@@ -49,8 +49,8 @@ test('desktop stale-state write serializes with phone commit, loss and replay pr
     const oldClient = snapshot(file);
     assert.equal(oldClient.hash, originalDigest);
     const projected = JSON.parse(gunzipSync(oldClient.compress()));
-    assert.equal(projected.schema, 2);
-    assert.equal(projected.protocol, 1);
+    assert.equal(projected.schema, 4);
+    assert.equal(projected.protocol, 2);
     assert(!('sync_create_receipts' in projected.tables));
     oldClient.close();
 

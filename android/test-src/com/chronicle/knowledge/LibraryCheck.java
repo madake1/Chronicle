@@ -56,6 +56,7 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
+        if (operation.startsWith("journal-")) return verifyJournal(context, operation);
         if (operation.startsWith("outbox-")) return verifyOutbox(context, operation);
         if (operation.startsWith("space-")) return verifySpace(context, directory, operation);
         LanSync sync = new LanSync(context);
@@ -147,6 +148,74 @@ public final class LibraryCheck extends Instrumentation {
                 return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
             }
         }
+    }
+
+    private JSONObject verifyJournal(Context context, String operation) throws Exception {
+        check(context.getPackageName().equals("com.chronicle.knowledge.spaceqa"), "isolated journal QA package required");
+        LanSync sync = new LanSync(context);
+        String libraryId = sync.libraryId(), id = arguments.getString("knowledgeId");
+        String owner = Library.journalOwner(id);
+        try (Outbox outbox = new Outbox(context); Library old = sync.openActive()) {
+            Journal journal = new Journal(old);
+            if (operation.equals("journal-create")) {
+                JSONObject tag = outbox.queueTag(libraryId, new JSONObject().put("id", JSONObject.NULL)
+                        .put("name", "Synthetic journal tag").put("parentId", JSONObject.NULL), journal.list().getJSONArray("tags"));
+                outbox.beginEdit(libraryId, owner);
+                JSONObject image = outbox.upload(libraryId, new JSONObject().put("id", owner)
+                        .put("mime", "image/png").put("data", arguments.getString("newImage")));
+                JSONObject document = new JSONObject().put("type", "doc").put("content", new JSONArray()
+                        .put(new JSONObject().put("type", "paragraph").put("content", new JSONArray()
+                                .put(new JSONObject().put("type", "image").put("attrs", image)))));
+                outbox.save(libraryId, new JSONObject().put("id", owner).put("revision", JSONObject.NULL)
+                        .put("date", "1988-02-29").put("title", "").put("tagIds", new JSONArray().put(tag.getString("id")))
+                        .put("document", document), old);
+            }
+            if (operation.equals("journal-edit") || operation.equals("journal-delete")) {
+                JSONObject entry = journal.get(id).put("id", owner).put("title", "Edited offline");
+                Outbox.Item previous = outbox.find(libraryId, owner);
+                if ("yes".equals(arguments.getString("rebase")) && previous != null) {
+                    entry.put("revision", previous.op()).put("rebase", true);
+                }
+                if (operation.equals("journal-delete")) {
+                    entry.put("deleted", true).put("document", new JSONObject().put("type", "doc")).put("tagIds", new JSONArray());
+                } else outbox.beginEdit(libraryId, owner);
+                outbox.save(libraryId, entry, old);
+            }
+            if (operation.equals("journal-drop-receipt")) {
+                try {
+                    sync.upload(outbox, ignored -> {});
+                    throw new AssertionError("lost receipt was not injected");
+                } catch (IOException | Library.UserError expected) {}
+            }
+            if (operation.equals("journal-sync")) {
+                try (LanSync.Pending pending = sync.prepare(old, outbox, ignored -> {})) {
+                    if (pending != null) {
+                        try (Library next = sync.commit(old, pending)) {
+                            sync.reconcileOutbox(next, outbox, true);
+                            return journalState(next, outbox, libraryId, id);
+                        }
+                    }
+                    sync.reconcileOutbox(old, outbox, true);
+                }
+            }
+            return journalState(old, outbox, libraryId, id);
+        }
+    }
+
+    private JSONObject journalState(Library library, Outbox outbox, String libraryId, String id) throws Exception {
+        JSONObject result = new JSONObject();
+        Outbox.Item pending = outbox.find(libraryId, Library.journalOwner(id));
+        result.put("status", pending == null ? "cleared" : pending.status());
+        if (pending != null && pending.receipt() != null) result.put("receipt", new JSONObject(pending.receipt()));
+        if (Library.scalar(library.getReadableDatabase(), "SELECT id FROM journal WHERE id=?", id) != null) {
+            JSONObject entry = new Journal(library).get(id);
+            JSONObject assets = entry.getJSONObject("assets");
+            if (assets.length() > 0) {
+                check(library.journalImage(id, assets.keys().next()).bytes().length > 0, "synced journal image is readable");
+            }
+            result.put("entry", entry);
+        }
+        return result;
     }
 
     private JSONObject verifyOutbox(Context context, String operation) throws Exception {
@@ -436,6 +505,17 @@ public final class LibraryCheck extends Instrumentation {
             check(library.get(id).getString("revision").equals(revision), "failed write rolled back");
             check(library.image(id, name) != null, "committed image is readable");
             check(library.list().getJSONArray("notes").getJSONObject(0).getString("text").equals("移动端合成正文"), "search text");
+            Journal journal = new Journal(library);
+            String journalTag = journal.changeTag(new JSONObject().put("name", "合成一级")
+                    .put("parentId", JSONObject.NULL)).getString("id");
+            check(!journalTag.equals(parent), "separate tag namespaces");
+            check(library.journalImage(id, name) == null, "knowledge image excluded from journal");
+            JSONObject journalImage = library.upload(new JSONObject().put("id", id).put("mime", "image/png").put("data", png), true);
+            embed.put("attrs", journalImage);
+            library.save(new JSONObject().put("id", id).put("title", "").put("date", "1976-05-04")
+                    .put("revision", JSONObject.NULL).put("tagIds", new JSONArray().put(journalTag)).put("document", body), true);
+            check(journal.get(id).getString("date").equals("1976-05-04"), "manual journal date");
+            check(library.journalImage(id, journalImage.getString("name")) != null, "journal image is readable");
             File file = File.createTempFile("chronicle-test-", ".sqlite", context.getDatabasePath(database).getParentFile());
             try {
                 library.snapshot(file);
@@ -444,7 +524,8 @@ public final class LibraryCheck extends Instrumentation {
                 var structure = SnapshotImport.structure(library.getReadableDatabase());
                 try (SnapshotImport pending = new SnapshotImport(file, version, structure)) {
                     check(pending.next("").getString("id").equals("knowledge:" + id), "snapshot document");
-                    check(pending.next("knowledge:" + id).getBoolean("done"), "snapshot cursor completion");
+                    check(pending.next("knowledge:" + id).getString("id").equals("~journal:" + id), "snapshot journal document");
+                    check(pending.next("~journal:" + id).getBoolean("done"), "snapshot cursor completion");
                 }
                 try {
                     SnapshotImport.install(library, file, context.getDatabasePath(database));
@@ -454,6 +535,9 @@ public final class LibraryCheck extends Instrumentation {
                     SnapshotImport.install(target, file, context.getDatabasePath(targetName));
                     check(target.get(id).getString("revision").equals(revision), "empty import preserves revision");
                     check(target.image(id, name) != null, "empty import preserves image");
+                    JSONObject entry = new Journal(target).get(id);
+                    check(entry.getString("date").equals("1976-05-04"), "empty import preserves journal date");
+                    check(target.journalImage(id, entry.getJSONObject("assets").keys().next()) != null, "empty import preserves journal image");
                 }
                 java.nio.file.Files.write(file.toPath(), "corrupt".getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 try {
@@ -471,6 +555,11 @@ public final class LibraryCheck extends Instrumentation {
             reopened.wipe(new JSONObject().put("id", id).put("revision", revision));
             check(reopened.list().getJSONArray("notes").length() == 0, "note deleted");
             check(reopened.image(id, name) == null, "attachment authorization removed");
+            Journal journal = new Journal(reopened);
+            JSONObject entry = journal.get(id);
+            check(reopened.journalImage(id, entry.getJSONObject("assets").keys().next()) != null, "knowledge delete preserves journal image");
+            journal.remove(entry);
+            check(journal.list().getJSONArray("notes").length() == 0, "journal deleted");
         }
     }
 }

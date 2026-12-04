@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { validateImage } from '../note-files.mjs';
 import { validatePersonalDocument } from '../personal-document-schema.mjs';
 import { syncAuthority, transaction } from '../personal-library.mjs';
+import { journalStore, validJournalDate } from '../journal.mjs';
 import { digest, spec } from './snapshot.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -18,11 +19,20 @@ const types = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif'
 function parseEnvelope(body) {
   if (typeof body.payload !== 'string' || !sha.test(body.hash) || digest(body.payload) !== body.hash) return null;
   const value = JSON.parse(body.payload);
-  return value?.version === 1 && [value.opId, value.knowledgeId, value.libraryId]
+  return (value?.version === 1 && value.kind === undefined || value?.version === 2 &&
+    ['journal-save', 'journal-delete', 'journal-tag'].includes(value.kind) &&
+    (value.revision === null || sha.test(value.revision))) && [value.opId, value.knowledgeId, value.libraryId]
     .every(id => typeof id === 'string' && uuid.test(id)) ? value : null;
 }
 
 function validate(value) {
+  if (value.kind === 'journal-tag') {
+    const validTag = tag => tag === null || tag && typeof tag.name === 'string' && tag.name.trim() &&
+      tag.name.length <= 100 && (tag.parentId === null || uuid.test(tag.parentId));
+    return validTag(value.before) && validTag(value.after) && (value.before || value.after) ? new Map() : null;
+  }
+  if (value.kind === 'journal-delete') return value.revision === null ? null : new Map();
+  if (value.kind === 'journal-save' && !validJournalDate(value.date)) return null;
   if (typeof value.title !== 'string' ||
       value.title.length > 180 || !Array.isArray(value.tagIds) || value.tagIds.length > 128 ||
       new Set(value.tagIds).size !== value.tagIds.length ||
@@ -43,7 +53,7 @@ function validate(value) {
   }
   if ([...hashes.values()].reduce((total, image) => total + image.size, 0) > maxOperationBytes) return null;
   const { root, attachments } = validatePersonalDocument(value.document, name => aliases.get(name));
-  if (attachments.size !== aliases.size || (!root.textContent.trim() && !attachments.size)) return null;
+  if (attachments.size !== aliases.size || (value.version === 1 && !root.textContent.trim() && !attachments.size)) return null;
   return hashes;
 }
 
@@ -55,6 +65,7 @@ export async function createOperations({ db, store, queueWrite, now = Date.now }
   const table = db.prepare('SELECT payload_hash, receipt FROM sync_create_receipts WHERE library_id=? AND op_id=?');
   const insert = db.prepare('INSERT INTO sync_create_receipts VALUES (?, ?, ?, ?)');
   const tag = db.prepare('SELECT 1 FROM tags WHERE id=?');
+  const journal = journalStore(db);
   const note = db.prepare('SELECT 1 FROM knowledge WHERE id=?');
   const storedImage = db.prepare('SELECT mime, length(bytes) AS size FROM images WHERE id=?');
   const storedBytes = db.prepare('SELECT bytes FROM images WHERE id=?');
@@ -113,7 +124,7 @@ export async function createOperations({ db, store, queueWrite, now = Date.now }
       if (syncAuthority(db).write_paused) return error(423, 'restore-paused');
       if (!authorized() || !image || session.expires <= now() ||
           session.id !== req.headers['x-chronicle-upload']) return error(409, 'restart-upload');
-      if (session.ready.has(hash) || hasImage(image)) return [200, { verified: true }];
+      if (session.ready.has(hash) || session.reusable.has(hash) && hasImage(image)) return [200, { verified: true }];
       if (session.uploading || Number(req.headers['content-length']) !== image.size ||
           req.headers['content-type'] !== image.mime) return error(400, 'wrong-image-size-or-type');
       session.uploading = true;
@@ -165,25 +176,43 @@ export async function createOperations({ db, store, queueWrite, now = Date.now }
         : error(409, 'operation-payload-conflict');
       if (syncAuthority(db).write_paused) return error(423, 'restore-paused');
       if (!hashes) return capture(library, value, body.hash, { status: 'rejected', code: 'invalid-note' });
-      const missingTags = value.tagIds.filter(id => !tag.get(id));
+      const isJournal = value.version === 2;
+      const tagChange = value.kind === 'journal-tag';
+      if (tagChange) {
+        const current = journal.tag(value.knowledgeId);
+        const before = value.before;
+        if (current ? current.name !== before?.name || current.parent_id !== before.parentId : before !== null) {
+          return capture(library, value, body.hash, { status: 'rejected', code: 'journal-tag-conflict' });
+        }
+      }
+      const missingTags = (tagChange || value.kind === 'journal-delete' ? [] : value.tagIds).filter(id =>
+        isJournal ? !journal.hasTag(id) : !tag.get(id));
       if (missingTags.length) return capture(library, value, body.hash, { status: 'rejected', code: 'missing-tags', missingTags });
-      if (note.get(value.knowledgeId)) return capture(library, value, body.hash, { status: 'rejected', code: 'knowledge-id-conflict' });
+      if (isJournal && !tagChange && journal.conflict(value.knowledgeId, value.revision)) {
+        return capture(library, value, body.hash, { status: 'rejected', code: 'journal-revision-conflict' });
+      }
+      if (!isJournal && note.get(value.knowledgeId)) return capture(library, value, body.hash, { status: 'rejected', code: 'knowledge-id-conflict' });
       let session = sessions.get(key);
       if (session && session.hash !== body.hash) return error(409, 'operation-payload-conflict');
       if (prepare) {
         if (!session) {
           if (sessions.size + retiring >= 4) return error(503, 'upload-capacity');
-          session = { id: randomBytes(32).toString('hex'), expires: now() + lifetime, hash: body.hash,
+          const reusable = new Set(hashes.keys());
+          if (value.kind === 'journal-save') {
+            const assets = journal.get(value.knowledgeId)?.assets ?? {};
+            for (const { name, hash } of value.images) if (assets[name] !== hash) reusable.delete(hash);
+          }
+          session = { reusable, id: randomBytes(32).toString('hex'), expires: now() + lifetime, hash: body.hash,
             hashes, ready: new Set(), uploading: false };
           sessions.set(key, session);
         }
         return [200, { session: session.id, missing: [...hashes.values()]
-          .filter(image => !hasImage(image) && !session.ready.has(image.hash)).map(image => image.hash) }];
+          .filter(image => !(session.reusable.has(image.hash) && hasImage(image)) && !session.ready.has(image.hash)).map(image => image.hash) }];
       }
       if (!session || session.id !== body.session || session.expires <= now()) return error(409, 'restart-upload');
       const staged = new Map();
       for (const image of hashes.values()) {
-        if (hasImage(image, true)) continue;
+        if (session.reusable.has(image.hash) && hasImage(image, true)) continue;
         if (!session.ready.has(image.hash)) return error(409, 'restart-upload');
         const bytes = readFileSync(file(session, image.hash));
         if (bytes.length !== image.size || digest(bytes) !== image.hash) return error(409, 'restart-upload');
@@ -191,7 +220,18 @@ export async function createOperations({ db, store, queueWrite, now = Date.now }
       }
       const revision = randomBytes(32).toString('hex');
       const at = new Date(now()).toISOString();
-      store.insertSyncKnowledge(value, revision, at, staged);
+      if (tagChange) {
+        try { journal.changeTag(value.knowledgeId, value.after, value.before === null); }
+        catch (error) {
+          if (error.status !== 400 && error.status !== 409) throw error;
+          return capture(library, value, body.hash, { status: 'rejected', code: 'journal-tag-conflict' });
+        }
+      } else if (value.kind === 'journal-delete') journal.remove(value.knowledgeId);
+      else if (value.kind === 'journal-save') {
+        const insertImage = db.prepare('INSERT INTO images VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING');
+        for (const [hash, bytes] of staged) insertImage.run(hash, hashes.get(hash).mime, bytes);
+        journal.write(value.knowledgeId, value, revision, at, new Map(value.images.map(image => [image.name, image.hash])));
+      } else store.insertSyncKnowledge(value, revision, at, staged);
       return capture(library, value, body.hash, { status: 'committed', revision, at });
     }));
     if (result[1].receipt) clear(key);

@@ -1,5 +1,5 @@
 export const navigation = [
-  ['/', '作品库'], ['/knowledge', '知识库'], ['/spacetime', '个人时空'], ['/atlas', '历史时空'],
+  ['/', '作品库'], ['/knowledge', '知识库'], ['/spacetime', '个人时空'], ['/atlas', '历史时空'], ['/journal', '人生手记'],
 ];
 
 if (typeof document !== 'undefined') {

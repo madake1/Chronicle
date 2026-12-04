@@ -88,6 +88,7 @@ export async function startSync({ file, address, port, cert, key, state, persist
       observeRequest(req);
       if (req.destroyed) return;
       if (operations && req.url.startsWith('/v2/create-operations/')) {
+        if (req.headers['x-chronicle-protocol'] !== String(spec.protocol)) return json(res, 409, { error: 'upgrade required' });
         if (await fileIdentity(file) !== original) return json(res, 409, { error: 'source identity changed' });
         const [status, value] = await operations.route(req, id, state.library, () => state.devices[hash(token)] === id, input);
         if (dropResponse(req, status, value)) return res.destroy();

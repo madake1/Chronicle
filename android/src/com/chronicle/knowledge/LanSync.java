@@ -243,6 +243,7 @@ final class LanSync {
         String name = "chronicle-sync-" + UUID.randomUUID() + ".sqlite";
         File file = context.getDatabasePath(name);
         boolean complete = false;
+        java.util.Map<String, String> expectedStructure;
         try {
             try (Library staging = Library.open(context, name)) {
                 SQLiteDatabase db = staging.getWritableDatabase();
@@ -284,6 +285,7 @@ final class LanSync {
                 }
                 db.endTransaction();
                 space.observe("after-transaction-end", file, db);
+                expectedStructure = SnapshotImport.structure(db);
                 staging.checkpointAndClose();
             }
             SnapshotImport.removeEmptySidecars(file);
@@ -293,7 +295,7 @@ final class LanSync {
                 if (!"delete".equals(Library.scalar(normalizer, "PRAGMA journal_mode=DELETE"))) throw new IOException("临时库仍有 WAL");
             }
             SnapshotImport.removeEmptySidecars(file);
-            SnapshotImport check = new SnapshotImport(file, spec.getInt("schema"), SnapshotImport.structure(current.getReadableDatabase()));
+            SnapshotImport check = new SnapshotImport(file, spec.getInt("schema"), expectedStructure);
             complete = true;
             return new Pending(name, digest, check, remote, begin);
         } finally {
@@ -363,9 +365,13 @@ final class LanSync {
     }
 
     void reconcileOutbox(Library current, Outbox outbox) throws Exception {
+        reconcileOutbox(current, outbox, false);
+    }
+
+    void reconcileOutbox(Library current, Outbox outbox, boolean checkedSnapshot) throws Exception {
         if (isReplica()) {
             verifyCurrent(current);
-            outbox.reconcile(libraryId(), current);
+            outbox.reconcile(libraryId(), current, checkedSnapshot);
         }
     }
 
@@ -387,10 +393,10 @@ final class LanSync {
         if (items.stream().noneMatch(item -> item.status().equals("draft") || item.status().equals("unknown"))) return;
         JSONObject capability = remote.json("GET", base + "capabilities", null);
         if (capability.getInt("version") != 1) throw new IOException("上传协议不兼容");
-        if (capability.getBoolean("paused")) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交知识已保留");
+        if (capability.getBoolean("paused")) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交资料已保留");
         for (Outbox.Item item : items) {
             if (item.status().equals("uploaded") || item.status().equals("rejected")) continue;
-            progress.accept("提交离线新增知识");
+            progress.accept("提交离线资料");
             String path = base + item.op();
             JSONObject receipt = null;
             if (item.status().equals("unknown")) receipt = remote.json("GET", path, null).optJSONObject("receipt");
@@ -451,7 +457,7 @@ final class LanSync {
         return output.toByteArray();
     }
 
-    private static final class Http {
+    private final class Http {
         final String address, token;
         final int port;
         final SSLContext tls;
@@ -495,6 +501,7 @@ final class LanSync {
                 connection.setReadTimeout(12000);
                 connection.setRequestMethod(method);
                 connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("X-Chronicle-Protocol", spec.getString("protocol"));
                 if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
                 if (session != null) connection.setRequestProperty("X-Chronicle-Upload", session);
                 if (bytes != null) {
@@ -504,8 +511,8 @@ final class LanSync {
                     try (var output = connection.getOutputStream()) { output.write(bytes); upload += bytes.length; }
                 }
                 int code = connection.getResponseCode();
-                if (code == 423) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交知识已保留");
-                if (code == 404 && path.startsWith("/v2/")) throw new Library.UserError("电脑尚未启用离线上传，待提交知识已保留");
+                if (code == 423) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交资料已保留");
+                if (code == 404 && path.startsWith("/v2/")) throw new Library.UserError("电脑尚未启用离线上传，待提交资料已保留");
                 if (code != 200 || !type.equals(connection.getContentType())) {
                     throw new Library.UserError("服务器拒绝请求或会话过期（" + code + "）");
                 }

@@ -1,8 +1,8 @@
-# Chronicle Android 10.0.0-alpha.3
+# Chronicle Android
 
 需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。知识库继续使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
 
-alpha.3 增加家庭网络手动配对和只读下载。独立旧库仍可编辑与导出；首次同步拒绝非空旧库。[LAN 启停、同步与实机步骤](../docs/LAN_SYNC.md)
+alpha.5 在底部导航增加「人生手记」。手记使用独立标签，支持补录日期、富文本和图片。独立本地库可创建、编辑和删除。使用桌面同步副本时，手机离线操作进入 Outbox，重连后通过现有同步按钮提交，并按编辑时的修订值检查冲突。首次同步仍拒绝覆盖非空本地库。 [升级与 LAN 维护](../docs/MAINTENANCE.md#人生手记与版本升级)
 
 ## 构建
 
@@ -20,18 +20,18 @@ npm test
 
 ## 签名、版本和交付
 
-- 固定 applicationId `com.chronicle.knowledge`，版本 `10.0.0-alpha.3`，versionCode `1000003`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
+- 固定 applicationId `com.chronicle.knowledge`，当前源码版本 `10.0.0-alpha.5`，versionCode `1000016`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
 - 本首包使用专用 PKCS12 签名密钥。签名库保存在仓库外专用目录，口令使用 Windows 当前账号 DPAPI 封装。持续升级前由维护者备份签名库和可恢复口令到受控保管库。未来如上架应用商店，需要先确定继续使用兼容的应用签名证书或提供明确迁移方案。换签名会影响覆盖升级，保留 APK 和可读备份。
 - 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。alpha.3 候选先留在本地，公开发布另经授权。
 - `android/build.ps1` 从环境变量读取口令并传给签名工具。私钥、口令、SDK 本机配置、合成库与 APK 产物不提交到 Git。
 
 ## 导入桌面资料和手机验收
 
-- 桌面 V9.2 请通过受支持的 SQLite 备份命令生成正式库快照。导入接受当前格式（库 schema 2、正文格式 2）的正式 SQLite 快照。活动库的主文件不能代替备份。
+- 通过新版桌面受支持的 SQLite 备份命令生成正式库快照。Android 导入接受当前格式（库 schema 4、正文格式 2）的正式 SQLite 快照。活动库的主文件不能代替备份。
 - 手机右上角菜单选择「导入桌面备份」。快照先落入临时文件，校验通过后确认导入。手机库必须为空。已有知识、标签、作品、专题或其他资料时会拒绝，覆盖安装保留已保存资料。日常设备上的验收使用机主用户内的独立测试构建或应用层测试目录。手机编辑保留在本机。
 - 导入后可在同一菜单导出 SQLite 快照。使用桌面隔离目录执行恢复。强制结束应用前请保存，未提交草稿不会自动恢复。
 
-以下为手机待验收步骤，请使用合成数据。生成兼容桌面 V9.2 的合成快照：
+以下为手机回归验收步骤，请使用合成数据。生成当前 schema 的合成快照：
 
 ```powershell
 node android/synthetic-snapshot.mjs "$env:TEMP/chronicle-alpha2-synthetic.sqlite"
@@ -51,4 +51,8 @@ adb install -r <Instrumentation APK>
 adb shell am instrument -w com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
 ```
 
-本轮范围包括只读作品库、横向个人时间轴和可编辑知识库。地图、历史时空、同步、作品编辑和专题视图留待后续。
+手记的 Android 原生与 LAN 回归可在隔离测试包中运行。使用可从测试设备访问的私有 IPv4 与子网前缀。设置 `ANDROID_SERIAL` 可指定测试模拟器或设备。测试包保留在设备上。重复覆盖安装时，用 `CHRONICLE_QA_KEYSTORE` 指向同一份专用测试签名库，并注入 `CHRONICLE_ANDROID_SIGNING_PASSWORD`。首次调试即使用同一份测试签名库可在以后重复运行。
+
+```powershell
+node sync/android-space-qa.mjs <IPv4> <前缀> --journal
+```
