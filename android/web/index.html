@@ -12,6 +12,7 @@
 <body>
   <header class="app-header"><button id="back" hidden>‹ 返回</button><h1 id="page-title">作品库</h1>
     <div id="reader-actions" hidden><button id="edit">编辑</button><button id="remove">删除</button></div>
+    <div id="draft-actions" hidden><button id="save">保存</button><button id="cancel">取消</button></div>
     <button id="sync-quick"><span id="sync-icon" aria-hidden="true">↻</span> <span id="sync-label">同步</span><span id="sync-count" hidden></span></button>
     <button id="new" aria-label="新增知识" hidden>＋</button>
     <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
@@ -80,7 +81,6 @@
         <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
           <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
       </details>
-      <footer><button id="cancel">取消</button><button id="save">保存</button></footer>
     </section>
   </main>
   <nav class="bottom-nav" aria-label="主要页面">

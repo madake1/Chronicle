@@ -44,8 +44,9 @@ function view(name) {
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
   $('new').hidden = name !== 'catalog';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
-  $('back').hidden = name !== 'reader';
+  $('back').hidden = name !== 'reader' && name !== 'draft';
   $('reader-actions').hidden = name !== 'reader' || Boolean(syncState.readonly && !editablePending(current));
+  $('draft-actions').hidden = name !== 'draft';
   $('import').hidden = Boolean(syncState.readonly);
   $('backup-outbox').hidden = !syncState.readonly;
   $('tag-create').hidden = Boolean(syncState.readonly);
@@ -419,7 +420,8 @@ $('work-search').oninput = renderWorks;
 for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
   if (event.target.closest('a')) event.preventDefault();
 };
-$('back').onclick = $('work-back').onclick = attempt(backDetail);
+$('back').onclick = attempt(() => screen === 'draft' ? closeDraft() : backDetail());
+$('work-back').onclick = attempt(backDetail);
 $('edit').onclick = attempt(() => openDraft(current));
 $('cancel').onclick = attempt(closeDraft);
 $('remove').onclick = attempt(() => {
