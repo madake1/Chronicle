@@ -326,14 +326,6 @@ function openFilters(name) {
     quick.append(filterOption('tags', '', '无标签知识'),
       filterOption('topics', '', '未收录专题的知识'));
     fields.replaceChildren(quick, el('h3', '标签树'), tagFilterTree(null));
-    if (topics.length) {
-      const byTopic = el('details');
-      byTopic.className = 'topic-filters';
-      byTopic.open = topics.some(topic => knowledgeFilters.topics.has(topic.id));
-      byTopic.append(el('summary', '按专题筛选'),
-        ...topics.map(topic => filterOption('topics', topic.id, topic.title)));
-      fields.append(byTopic);
-    }
   }
   filterDialog.showModal();
 }
