@@ -44,13 +44,15 @@ function view(name) {
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
   $('new').hidden = name !== 'catalog';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
-  $('edit').hidden = $('remove').hidden = Boolean(syncState.readonly && !editablePending(current));
+  $('back').hidden = name !== 'reader';
+  $('reader-actions').hidden = name !== 'reader' || Boolean(syncState.readonly && !editablePending(current));
   $('import').hidden = Boolean(syncState.readonly);
   $('backup-outbox').hidden = !syncState.readonly;
   $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
-  $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') : name === 'sync' ? '连接' : pages[page];
+  $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') :
+    name === 'sync' ? '连接' : name === 'reader' ? '知识详情' : pages[page];
   renderSyncFeedback();
   for (const button of document.querySelectorAll('[data-page]')) {
     if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
@@ -301,6 +303,7 @@ function tagFilterTree(parent) {
     if (children.childElementCount) {
       const branch = el('details');
       const toggle = el('summary', '下级标签');
+      toggle.setAttribute('aria-label', tag.name + '的下级标签');
       branch.append(toggle, children);
       item.append(option, branch);
     } else item.append(option);
@@ -318,9 +321,19 @@ function openFilters(name) {
     fields.replaceChildren(el('h3', '作品类型'),
       ...types.map(type => filterOption('types', type, type)));
   } else {
-    fields.replaceChildren(el('h3', '专题'),
-      ...topics.map(topic => filterOption('topics', topic.id, topic.title)),
-      filterOption('topics', '', '未收录知识'), el('h3', '层级标签'), tagFilterTree(null));
+    const quick = el('div');
+    quick.className = 'quick-filters';
+    quick.append(filterOption('tags', '', '无标签知识'),
+      filterOption('topics', '', '未收录专题的知识'));
+    fields.replaceChildren(quick, el('h3', '标签树'), tagFilterTree(null));
+    if (topics.length) {
+      const byTopic = el('details');
+      byTopic.className = 'topic-filters';
+      byTopic.open = topics.some(topic => knowledgeFilters.topics.has(topic.id));
+      byTopic.append(el('summary', '按专题筛选'),
+        ...topics.map(topic => filterOption('topics', topic.id, topic.title)));
+      fields.append(byTopic);
+    }
   }
   filterDialog.showModal();
 }

@@ -10,6 +10,7 @@ export function tagRoot(tag, byId) {
 
 function matchesTags(ids, selected, byId) {
   if (!selected.size) return true;
+  if (!ids.length) return selected.has('');
   return ids.some(id => {
     while (id) {
       if (selected.has(id)) return true;
@@ -21,7 +22,7 @@ function matchesTags(ids, selected, byId) {
 
 export function filterKnowledge(notes, { query, sort, selected, tags, memberships }) {
   return notes.filter(note => {
-    const ids = note.tagIds ?? [];
+    const ids = (note.tagIds ?? []).filter(id => tags.has(id));
     const topics = memberships.get(note.id) ?? [];
     return matchesText(query, [note.title, note.text, ...ids.map(id => tags.get(id)?.name)]) &&
       matchesTags(ids, selected.tags, tags) &&

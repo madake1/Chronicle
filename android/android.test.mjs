@@ -45,6 +45,30 @@ test('mobile catalog combines topic and descendant tags with multilingual offlin
   assert.equal(matchesText('', []), true);
   assert.equal(tagRoot(tags.get('child'), tags), 'parent');
 });
+test('untagged knowledge includes empty or stale tag references and combines with topic and search', () => {
+  const tags = new Map([['valid', { id: 'valid', name: '旅行' }]]);
+  const notes = [
+    { id: 'draft', title: '城市笔记', queueStatus: 'draft', tagIds: ['stale'] },
+    { id: 'empty', title: '城市资料' },
+    { id: 'tagged', title: '城市漫游', tagIds: ['valid', 'stale'] },
+  ];
+  const memberships = new Map([['empty', [{ id: 'city' }]]]);
+  const selected = { tags: new Set(['']), topics: new Set() };
+  const search = query => filterKnowledge(notes, { query, sort: 'createdAt', selected, tags, memberships }).map(note => note.id);
+  assert.deepEqual(search('城市'), ['draft', 'empty']);
+  assert.deepEqual(search('资料'), ['empty']);
+  selected.topics.add('');
+  assert.deepEqual(search('城市'), ['draft']);
+  selected.tags.add('valid');
+  assert.deepEqual(search('城市'), ['draft', 'tagged']);
+  selected.tags.delete('valid');
+  notes[0].tagIds.push('valid');
+  assert.deepEqual(search('城市'), []);
+  selected.tags.clear();
+  selected.topics.clear();
+  assert.deepEqual(search('城市'), ['draft', 'empty', 'tagged']);
+});
+
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
 
 test('Android web assets and migrated SQLite fixture round-trip through desktop validation and restore', async () => {

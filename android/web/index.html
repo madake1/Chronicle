@@ -10,7 +10,8 @@
   <script type="module" src="mobile.mjs"></script>
 </head>
 <body>
-  <header class="app-header"><h1 id="page-title">作品库</h1>
+  <header class="app-header"><button id="back" hidden>‹ 返回</button><h1 id="page-title">作品库</h1>
+    <div id="reader-actions" hidden><button id="edit">编辑</button><button id="remove">删除</button></div>
     <button id="sync-quick"><span id="sync-icon" aria-hidden="true">↻</span> <span id="sync-label">同步</span><span id="sync-count" hidden></span></button>
     <button id="new" aria-label="新增知识" hidden>＋</button>
     <details id="library-menu"><summary aria-label="资料管理">⋯</summary>
@@ -68,9 +69,8 @@
       </form>
     </dialog>
     <section id="reader" hidden>
-      <button id="back">返回</button><h2 id="read-title"></h2>
+      <h2 id="read-title"></h2>
       <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
-      <footer><button id="remove">删除</button><button id="edit">编辑</button></footer>
     </section>
     <section id="draft" hidden>
       <label>标题（可选）<input id="title" maxlength="180"></label>
