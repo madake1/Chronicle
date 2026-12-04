@@ -4,8 +4,8 @@ import { open, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 
 const applicationId = 0x4348524e;
-export const mobileSchemaVersion = 2;
-export const librarySchemaVersion = 3;
+export const mobileSchemaVersion = 4;
+export const librarySchemaVersion = 4;
 
 export const libraryMigrations = [`
   CREATE TABLE library (
@@ -117,6 +117,27 @@ export const libraryMigrations = [`
     receipt TEXT NOT NULL CHECK (json_valid(receipt)),
     PRIMARY KEY (library_id, op_id)
   ) STRICT, WITHOUT ROWID;
+`, `
+  CREATE TABLE journal (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, date TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body, '$.type') IS 'doc')
+  ) STRICT;
+  CREATE TABLE journal_tags (
+    id TEXT PRIMARY KEY, parent_id TEXT REFERENCES journal_tags(id) DEFERRABLE INITIALLY DEFERRED,
+    name TEXT NOT NULL, CHECK (parent_id IS NULL OR parent_id <> id)
+  ) STRICT;
+  CREATE TABLE journal_entry_tags (
+    entry_id TEXT REFERENCES journal(id) ON DELETE CASCADE,
+    tag_id TEXT REFERENCES journal_tags(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, PRIMARY KEY (entry_id, tag_id), UNIQUE (entry_id, position)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TABLE journal_images (
+    entry_id TEXT REFERENCES journal(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, image_id TEXT NOT NULL REFERENCES images(id),
+    PRIMARY KEY (entry_id, name)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX journal_images_image ON journal_images(image_id);
 `];
 
 export function transaction(db, action) {
@@ -154,10 +175,9 @@ function prepareLibrary(db, mode, initialize) {
 }
 
 export function syncAuthority(db) {
-  if (db.prepare('PRAGMA user_version').get().user_version < librarySchemaVersion) return null;
+  if (db.prepare('PRAGMA user_version').get().user_version < 3) return null;
   const row = db.prepare('SELECT library_id, write_paused FROM sync_authority WHERE singleton = 1').get();
-  if (!row) throw new Error('同步资料库身份缺失');
-  return row;
+  return row ?? null;
 }
 
 export async function enableSyncAuthority(db, { library, backupPath, paused = false, validate = checkLibrary }) {
@@ -173,7 +193,6 @@ export async function enableSyncAuthority(db, { library, backupPath, paused = fa
   }
   await backupLibrary(db, backupPath, 'formal', validate);
   transaction(db, () => {
-    db.exec(libraryMigrations[mobileSchemaVersion]);
     db.prepare('INSERT INTO sync_authority VALUES (1, ?, ?)').run(library, Number(paused));
     db.exec('PRAGMA user_version = ' + librarySchemaVersion);
     validate(db);
@@ -278,6 +297,7 @@ export function collectUnreferencedImages(db, now = Date.now(), ownTransaction =
     return db.prepare(`
       DELETE FROM images
       WHERE NOT EXISTS (SELECT 1 FROM document_images WHERE image_id = images.id)
+        AND NOT EXISTS (SELECT 1 FROM journal_images WHERE image_id = images.id)
         AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id = images.id)
     `).run().changes;
   };

@@ -3,6 +3,7 @@ import { projectSpacetime, validAnnotations, workAnnotations, worksVersion } fro
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { journalHandler } from './journal.mjs';
 import { createKnowledgeService } from './knowledge.mjs';
 import { readFile, mkdir, rm } from 'node:fs/promises';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -41,6 +42,10 @@ const assets = new Map([
   ['/spacetime-query.mjs', ['spacetime-query.mjs', 'text/javascript']],
   ['/spacetime.css', ['spacetime.css', 'text/css']],
   ['/annotation-editor.mjs', ['annotation-editor.mjs', 'text/javascript']],
+  ['/journal', ['journal.html', 'text/html']],
+  ['/journal-desktop.mjs', ['journal-desktop.mjs', 'text/javascript']],
+  ['/journal.css', ['journal.css', 'text/css']],
+  ['/journal-ui.mjs', ['journal-ui.mjs', 'text/javascript']],
   ['/knowledge', ['knowledge.html', 'text/html']],
   ['/knowledge.mjs', ['knowledge.mjs', 'text/javascript']],
   ['/knowledge.css', ['knowledge.css', 'text/css']],
@@ -157,6 +162,7 @@ const allowedOrigins = new Set();
 const token = randomBytes(32).toString('hex');
 let stopping = false;
 let address;
+const journal = journalHandler({ db, store, readBody, readJson, queueWrite, send });
 const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite,
   readTopics: () => topics.read(), topicImpact: (id, notes, index) => topics.impact(id, notes, index) });
 const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
@@ -326,6 +332,9 @@ const server = createServer(async (request, response) => {
     }
     if (/^\/api\/topics(?:[/?]|$)/.test(request.url)) {
       return await topics.handle(request, response, new URL(request.url, 'http://localhost'));
+    }
+    if (/^\/api\/journal(?:[/?]|$)/.test(request.url)) {
+      return await journal(request, response, new URL(request.url, 'http://localhost'));
     }
     if (/^\/api\/knowledge(?:[/?]|$)/.test(request.url)) {
       return await knowledge.handle(request, response, new URL(request.url, 'http://localhost'));

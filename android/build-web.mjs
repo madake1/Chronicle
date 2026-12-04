@@ -10,6 +10,8 @@ const [bundle] = await Promise.all([
     format: 'esm', platform: 'browser', target: 'chrome119', metafile: true }),
   copyFile('android/web/index.html', join(output, 'index.html')),
   copyFile('android/web/mobile.css', join(output, 'mobile.css')),
+  copyFile('public/journal.css', join(output, 'journal.css')),
+  copyFile('public/knowledge.css', join(output, 'knowledge.css')),
   copyFile('public/notes.css', join(output, 'notes.css')),
   copyFile('sync/spec.json', join(output, 'sync-spec.json')),
   writeFile(join(output, 'schema.json'), JSON.stringify({ version: mobileSchemaVersion,

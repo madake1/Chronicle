@@ -1,13 +1,15 @@
 import { markdownDocument } from './personal-document.mjs';
 import { checkDocument } from './personal-document-schema.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { journalStore } from './journal.mjs';
 import { personalStore } from './personal-store.mjs';
 import { restorePersonalBackup, savePersonalBackup, validatePersonalLibrary } from './personal-maintenance.mjs';
-import { backupLibrary, checkLibrary, collectUnreferencedImages, openLibrary, stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
+import { backupLibrary, checkLibrary, collectUnreferencedImages, openLibrary, syncAuthority, stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
 
 test('SQLite validates mode, rolls back failed writes, and backs up committed WAL data', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'Chronicle SQLite 测试 '));
@@ -195,14 +197,16 @@ test('V9.0 SQLite snapshots restore and upgrade without changing text or revisio
     const store = personalStore(db);
     store.writeWorks([{ id: 'work' }], false);
     const revision = store.saveWorkNote('work', markdownDocument('**旧库正文**'), null);
-    db.exec('UPDATE documents SET format_version = 1; PRAGMA user_version = 1;');
+    db.exec(`DROP TABLE journal_entry_tags; DROP TABLE journal_images; DROP TABLE journal_tags; DROP TABLE journal;
+      DROP TABLE sync_create_receipts; DROP TABLE sync_authority;
+      UPDATE documents SET format_version = 1; PRAGMA user_version = 1;`);
     db.close();
     await savePersonalBackup({ data: directory, mode: 'development', destination });
     const restored = await mkdtemp(join(directory, 'restored-'));
     await restorePersonalBackup({ data: restored, mode: 'development', source: destination });
     const upgraded = await openLibrary(join(restored, 'chronicle.sqlite'), { mode: 'development' });
     try {
-      assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 4);
       assert.equal(upgraded.prepare('SELECT format_version FROM documents').get().format_version, 2);
       const saved = personalStore(upgraded).readStructuredDocument('work-note:work');
       assert.equal(saved.revision, revision);
@@ -212,6 +216,48 @@ test('V9.0 SQLite snapshots restore and upgrade without changing text or revisio
       upgraded.close();
     }
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('schema 3 authority upgrades with receipts intact and complete backup restores journal and image', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'Chronicle journal backup '));
+  const source = join(directory, 'chronicle.sqlite');
+  const backup = join(directory, 'backup.sqlite');
+  const restored = join(directory, 'restored');
+  const libraryId = randomUUID(), opId = randomUUID(), knowledgeId = randomUUID(), id = randomUUID();
+  const hash = 'a'.repeat(64);
+  let db;
+  try {
+    db = await openLibrary(source, { mode: 'formal', initialize: true });
+    db.exec(`DROP TABLE journal_entry_tags; DROP TABLE journal_images; DROP TABLE journal_tags; DROP TABLE journal;
+      PRAGMA user_version = 3;`);
+    db.prepare('INSERT INTO sync_authority VALUES (1, ?, 0)').run(libraryId);
+    db.prepare('INSERT INTO sync_create_receipts VALUES (?, ?, ?, ?)').run(libraryId, opId, hash,
+      JSON.stringify({ libraryId, opId, hash, knowledgeId, status: 'committed', revision: hash }));
+    db.close();
+    db = await openLibrary(source, { mode: 'formal' });
+    assert.equal(syncAuthority(db).library_id, libraryId);
+    assert.equal(db.prepare('SELECT op_id FROM sync_create_receipts').get().op_id, opId);
+    const journal = journalStore(db);
+    assert.deepEqual(journal.list(), { notes: [], tags: [] });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
+    const image = personalStore(db).uploadDocumentImage(journal.owner(id), png, 'image/png');
+    const tag = transaction(db, () => journal.changeTag(null, { name: '备份合成' }));
+    const document = markdownDocument('![合成](./' + image.path + ')', () => image.attachmentId);
+    const record = transaction(db, () => journal.write(id, { title: '', date: '1995-01-03',
+      document, tagIds: [tag.id] }, hash, '2026-12-05T00:00:00Z'));
+    await savePersonalBackup({ data: directory, mode: 'formal', destination: backup });
+    await mkdir(restored);
+    await restorePersonalBackup({ data: restored, mode: 'formal', source: backup });
+    db.close();
+    db = await openLibrary(join(restored, 'chronicle.sqlite'), { mode: 'formal' });
+    const recovered = journalStore(db);
+    assert.deepEqual(recovered.get(id), record);
+    assert.deepEqual(Buffer.from(recovered.image(id, image.name).bytes), png);
+    assert.equal(syncAuthority(db).write_paused, 1);
+  } finally {
+    db?.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

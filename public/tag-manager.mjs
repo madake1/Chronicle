@@ -12,7 +12,7 @@ function button(text, action, className) {
   return node;
 }
 
-export function createTagManager(dialog, { paths, changeTag }) {
+export function createTagManager(dialog, { paths, changeTag, itemLabel = '知识' }) {
   const search = dialog.querySelector('#tag-management-search');
   const editor = dialog.querySelector('#tag-management-editor');
   const tree = dialog.querySelector('#tag-management-tree');
@@ -81,7 +81,7 @@ export function createTagManager(dialog, { paths, changeTag }) {
     empty.hidden = Boolean(tag) || editing;
     selection.textContent = tag?.name ?? '';
     path.textContent = tag?.path ?? '';
-    count.textContent = tag ? `${tag.count} 条知识 · 直接关联 ${tag.directCount} 条` : '';
+    count.textContent = tag ? `${tag.count} 条${itemLabel} · 直接关联 ${tag.directCount} 条` : '';
     for (const control of tree.querySelectorAll('.tag-management-name')) {
       control.setAttribute('aria-pressed', String(control.dataset.tag === selected));
     }
@@ -122,7 +122,7 @@ export function createTagManager(dialog, { paths, changeTag }) {
         select.dataset.tag = tag.id;
         select.setAttribute('aria-pressed', String(selected === tag.id));
         const count = element('span', String(tag.count), 'tag-count');
-        count.setAttribute('aria-label', `${tag.count} 条知识`);
+        count.setAttribute('aria-label', `${tag.count} 条${itemLabel}`);
         let children;
         if ((groups.get(tag.id) ?? []).some(child => !query || visible.has(child.id))) {
           children = level(tag.id);
@@ -174,7 +174,7 @@ export function createTagManager(dialog, { paths, changeTag }) {
       search.value = '';
       clearForm();
       render();
-      status.textContent = method === 'DELETE' ? '标签已删除，知识分类已更新' : '标签已保存';
+      status.textContent = method === 'DELETE' ? `标签已删除，${itemLabel}分类已更新` : '标签已保存';
       const current = selectedControl();
       if (!narrow.matches && current?.getClientRects().length) {
         current.focus({ preventScroll: true });
@@ -317,9 +317,9 @@ export function createTagManager(dialog, { paths, changeTag }) {
     returnControl = document.activeElement;
     const { form, error } = makeForm(`删除「${tag.name}」？`, '确认删除');
     const impact = parent
-      ? `${tag.directCount} 条直接关联的知识将继承「${parent.name}」，重复归类只保留一次。直属子标签将移到「${parent.name}」下。`
-      : `${tag.directCount} 条直接关联的知识将移除该标签。没有其他标签的知识会进入「无标签」。直属子标签将提升为顶级标签。`;
-    error.before(element('p', impact), element('p', '其他标签、知识正文、附件和关联条目均保留。', 'meta'));
+      ? `${tag.directCount} 条直接关联的${itemLabel}将继承「${parent.name}」，重复归类只保留一次。直属子标签将移到「${parent.name}」下。`
+      : `${tag.directCount} 条直接关联的${itemLabel}将移除该标签。没有其他标签的${itemLabel}会进入「无标签」。直属子标签将提升为顶级标签。`;
+    error.before(element('p', impact), element('p', `其他标签、${itemLabel}正文和附件均保留。`, 'meta'));
     form.onsubmit = event => {
       event.preventDefault();
       void save(tag.id, 'DELETE');

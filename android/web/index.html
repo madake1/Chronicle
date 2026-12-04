@@ -6,6 +6,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>Chronicle</title>
   <link rel="stylesheet" href="notes.css">
+  <link rel="stylesheet" href="journal.css">
+  <link rel="stylesheet" href="knowledge.css">
   <link rel="stylesheet" href="mobile.css">
   <script type="module" src="mobile.mjs"></script>
 </head>
@@ -67,6 +69,7 @@
         <footer><button type="button" id="filter-reset">重置</button><button value="cancel">取消</button><button value="apply" id="filter-apply">应用</button></footer>
       </form>
     </dialog>
+    <section id="journal" hidden></section>
     <section id="reader" hidden>
       <button id="back">返回</button><h2 id="read-title"></h2>
       <p id="read-tags"></p><article class="note-preview" id="body"></article><div id="knowledge-related"></div>
@@ -87,6 +90,7 @@
     <button data-page="works" aria-current="page"><span aria-hidden="true">▤</span>作品库</button>
     <button data-page="timeline"><span aria-hidden="true">◷</span>时间轴</button>
     <button data-page="catalog"><span aria-hidden="true">▧</span>知识库</button>
+    <button data-page="journal"><span aria-hidden="true">✎</span>人生手记</button>
   </nav>
 </body>
 </html>

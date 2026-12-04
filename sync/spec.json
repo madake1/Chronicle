@@ -1,6 +1,6 @@
 {
-  "protocol": 1,
-  "schema": 2,
+  "protocol": 2,
+  "schema": 4,
   "structureBytes": 16777216,
   "imageBytes": 8388608,
   "tables": {
@@ -17,6 +17,10 @@
     "relation_targets": ["id", "knowledge_id", "work_id", "note_id"],
     "relations": ["first", "second"],
     "images": ["id", "mime", "size"],
-    "document_images": ["document_id", "name", "image_id"]
+    "document_images": ["document_id", "name", "image_id"],
+    "journal": ["id", "title", "date", "created_at", "updated_at", "revision", "body"],
+    "journal_tags": ["id", "parent_id", "name"],
+    "journal_entry_tags": ["entry_id", "tag_id", "position"],
+    "journal_images": ["entry_id", "name", "image_id"]
   }
 }

@@ -1,3 +1,4 @@
+import { mountJournal } from '../../public/journal-ui.mjs';
 import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
 import { describe } from '../../public/chronology.mjs';
@@ -18,7 +19,7 @@ let current;
 let editor;
 let granted;
 let baseline;
-const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库' };
+const pages = { works: '作品库', timeline: '时间轴', catalog: '知识库', journal: '人生手记' };
 const positions = new Map();
 const history = [];
 const content = $('content');
@@ -33,6 +34,45 @@ let syncTone = '';
 const knowledgeFilters = { tags: new Set(), topics: new Set() };
 const workFilters = { types: new Set() };
 let filterPage;
+let journalPending = 0;
+const refreshJournal = async () => {
+  journalPending = await journal.refresh();
+  renderSyncButton();
+  renderSyncFeedback();
+};
+const journal = mountJournal($('journal'), {
+  createRichEditor,
+  render: (note, imageUrl) => renderPersonalDocument(note.document, imageUrl),
+  onChange: () => void refreshJournal().catch(report),
+  api: {
+    local: true,
+    assets: id => '/api/journal/' + id + '/assets',
+    list: () => call('journalList'),
+    get: id => call('journalGet', { id }),
+    begin: id => call('journalBegin', { id }),
+    close: () => call('journalClose'),
+    save: input => call('journalSave', input),
+    remove: ({ id, revision, title, date, queueStatus, kind }) =>
+      call('journalDelete', { id, revision, title, date, queueStatus, kind }),
+    clearTags: () => call('journalClearTags'),
+    tag: (id, method, input) => call('journalTag', { ...input, id: id ?? null, deleted: method === 'DELETE' }),
+    discard: (id, name) => call('journalDiscard', { id, name }),
+    async upload(id, file) {
+      if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
+      const data = await imageData(file);
+      return call('journalUpload', { id, mime: file.type, data });
+    },
+  },
+});
+
+function imageData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('无法读取图片'));
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.readAsDataURL(file);
+  });
+}
 
 function call(operation, value = {}) {
   const response = JSON.parse(Chronicle.request(operation, JSON.stringify(value)));
@@ -46,6 +86,7 @@ function view(name) {
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
   $('edit').hidden = $('remove').hidden = Boolean(syncState.readonly && !editablePending(current));
   $('import').hidden = Boolean(syncState.readonly);
+  if (name === 'journal') void refreshJournal().catch(report);
   $('backup-outbox').hidden = !syncState.readonly;
   $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
@@ -378,12 +419,7 @@ function openDraft(note) {
     discard: async name => { call(syncState.readonly ? 'outboxDiscard' : 'discard', { id, name }); authorization.delete(name); },
     async upload(file) {
       if (file.size > 8 * 1024 * 1024) throw new Error('每张图片最多 8 MB');
-      const data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('无法读取图片'));
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.readAsDataURL(file);
-      });
+      const data = await imageData(file);
       const image = call(syncState.readonly ? 'outboxUpload' : 'upload', { id, mime: file.type, data });
       authorization.set(image.name, image.attachmentId);
       return image;
@@ -464,7 +500,8 @@ $('import').onclick = attempt(() => {
   call('import');
 });
 $('backup').addEventListener('click', () => { $('library-menu').open = false; });
-for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(() => {
+for (const button of document.querySelectorAll('[data-page]')) button.onclick = attempt(async () => {
+  if (journal.editing() && !await journal.cancel()) return;
   if (screen === 'sync' && syncBusy) return;
   if (screen === 'draft' && !closeDraft()) return;
   if (Object.hasOwn(pages, screen)) positions.set(screen, content.scrollTop);
@@ -479,6 +516,11 @@ window.chronicleBack = () => {
     return true;
   }
   if ($('library-menu').open) { $('library-menu').open = false; return true; }
+  if (screen === 'journal') {
+    const back = journal.back();
+    if (back instanceof Promise) void back.catch(report);
+    if (back) return true;
+  }
   if (Object.hasOwn(pages, screen)) return false;
   try {
     if (screen === 'draft') closeDraft();
@@ -492,7 +534,7 @@ window.chronicleBackupResult = ok => {
 function refreshSync() {
   syncState = call('syncStatus');
   renderSyncButton();
-  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。电脑上的已有记录在手机上只读，离线新稿可编辑并稍后提交。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识支持离线新增。手记支持离线新增、编辑和删除，重连后可提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
       syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
@@ -503,7 +545,7 @@ function refreshSync() {
   $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 
-const pendingCount = () => notes.filter(note => note.queueStatus).length;
+const pendingCount = () => journalPending + notes.filter(note => note.queueStatus).length;
 function renderSyncButton() {
   const button = $('sync-quick');
   const count = pendingCount();
@@ -543,6 +585,7 @@ function setSyncFeedback(text, tone = '') {
 }
 
 function openSyncSettings() {
+  if (journal.editing()) throw new Error('请先处理未保存手记');
   positions.set(screen, content.scrollTop);
   refreshSync();
   view('sync');
@@ -555,7 +598,7 @@ $('sync-quick').onclick = attempt(() => {
 $('sync-back').onclick = attempt(() => { if (!syncBusy) view(page); });
 function beginSync(operation, payload) {
   if (syncBusy) return;
-  if (editor) throw new Error('请先处理未保存草稿');
+  if (editor || journal.editing()) throw new Error('请先处理未保存草稿');
   try { call(operation, payload); }
   catch (error) { setSyncFeedback(error.message, 'error'); return; }
   syncBusy = true;
@@ -573,6 +616,7 @@ window.chronicleSyncError = message => {
   syncBusy = false;
   refreshSync();
   refreshAfterSync();
+  void refreshJournal().catch(report);
   const uploaded = notes.some(note => note.queueStatus === 'uploaded');
   const unknown = notes.some(note => note.queueStatus === 'unknown');
   const detail = uploaded ? '已有知识上传，手机副本尚待更新。' :
@@ -583,13 +627,15 @@ window.chronicleSyncProgress = message => { setSyncFeedback(message); };
 window.chronicleSyncResult = async result => {
   try {
     if (result === 'ready') {
-      if (editor) throw new Error('有未保存草稿，无法替换资料');
+      if (editor || journal.editing()) throw new Error('有未保存草稿，无法替换资料');
       await validateStaged('syncNext');
       call('syncCommit');
     }
     syncBusy = false;
     refreshSync();
     if (result === 'paired') { setSyncFeedback('配对成功，可以开始同步'); return; }
+    await refreshJournal();
+    if (screen === 'journal') journal.showList();
     const detailRemoved = refreshAfterSync();
     const remaining = pendingCount();
     const time = syncState.last ? new Date(syncState.last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
@@ -638,7 +684,7 @@ window.chronicleImportReady = async ready => {
   try {
     status.textContent = '正在校验正文和图片授权…';
     await validateStaged('importNext');
-    if (screen === 'draft') throw new Error('请先退出编辑，再导入备份');
+    if (screen === 'draft' || journal.editing()) throw new Error('请先退出编辑，再导入备份');
     if (!confirm('将桌面快照导入当前空库？手机更改不会写回电脑。')) {
       call('importCancel');
       status.textContent = '已取消导入';
@@ -655,4 +701,4 @@ window.chronicleImportReady = async ready => {
     report(error);
   }
 };
-try { refreshSync(); refresh(); view(page); } catch (error) { report(error); }
+try { refreshSync(); refresh(); view(page); void refreshJournal().catch(report); } catch (error) { report(error); }

@@ -5,8 +5,8 @@ import { groupMapPoints, layoutTimeline, timelineTicks } from './public/timeline
 
 const point = (key, start, entityType = 'work') => ({ key, start, entityType, kind: 'point' });
 
-test('共享导航四个入口按固定顺序排列', () => {
-  assert.deepEqual(navigation.map(([path]) => path), ['/', '/knowledge', '/spacetime', '/atlas']);
+test('共享导航五个入口按固定顺序排列', () => {
+  assert.deepEqual(navigation.map(([path]) => path), ['/', '/knowledge', '/journal', '/spacetime', '/atlas']);
 });
 
 test('同泳道容纳不冲突的卡片，知识独立分层，区间端点真实', () => {

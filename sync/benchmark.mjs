@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync } from 'node:zlib';
-import { openLibrary } from '../personal-library.mjs';
+import { enableSyncAuthority, openLibrary } from '../personal-library.mjs';
 import { validatePersonalLibrary } from '../personal-maintenance.mjs';
 import { knowledgeDocument, personalStore } from '../personal-store.mjs';
 import { generateSnapshot } from '../android/synthetic-snapshot.mjs';
@@ -42,16 +42,18 @@ try {
   const cert = await readFile(certFile), key = await readFile(keyFile);
   let clock = Date.now();
   const library = randomUUID();
-  server = await startSync({ file: source, address: '127.0.0.1', port: 0, cert, key,
+  await enableSyncAuthority(desktop, { library, backupPath: join(root, 'before-authority.sqlite'), validate: validatePersonalLibrary });
+  server = await startSync({ authority: { db: desktop, store, queueWrite: action => action() }, file: source, address: '127.0.0.1', port: 0, cert, key,
     state: { library, devices: {} }, allowPeer: peer => peer === '127.0.0.1', now: () => clock });
   const expectedPin = digest(new X509Certificate(cert).raw);
   let token, meter, known = null;
-  function call(method, path, value, { pin = expectedPin, credentials = token } = {}) {
+  function call(method, path, value, { pin = expectedPin, credentials = token, protocol } = {}) {
     const body = value === undefined ? null : Buffer.from(JSON.stringify(value));
     return new Promise((resolve, reject) => {
       const req = request({ host: '127.0.0.1', port: server.port, method, path, ca: cert, agent: false,
         checkServerIdentity: (_, certificate) => digest(certificate.raw) === pin ? undefined : new Error('bad pin'),
         headers: { ...(credentials ? { Authorization: 'Bearer ' + credentials } : {}),
+          ...(protocol === undefined ? {} : { 'X-Chronicle-Protocol': protocol }),
           ...(body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}) },
       }, async res => {
         try {
@@ -67,26 +69,29 @@ try {
   }
   const parse = response => JSON.parse(response.bytes);
   let code = server.pair();
-  await assert.rejects(call('POST','/v1/pair',{ protocol: 1, code },{pin:'0'.repeat(64)}), /bad pin/);
+  await assert.rejects(call('POST','/v1/pair',{ protocol: spec.protocol, code },{pin:'0'.repeat(64)}), /bad pin/);
   clock += 301_000;
-  assert.equal((await call('POST','/v1/pair',{ protocol: 1, code })).status,403);
+  assert.equal((await call('POST','/v1/pair',{ protocol: spec.protocol, code })).status,403);
   code = server.pair();
   const invalid = code === '11111111' ? '22222222' : '11111111';
-  for (let i = 0; i < 5; i++) assert.equal((await call('POST','/v1/pair',{ protocol: 1, code: invalid })).status,403);
-  assert.equal((await call('POST','/v1/pair',{ protocol: 1, code })).status,403);
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST','/v1/pair',{ protocol: spec.protocol, code: invalid })).status,403);
+  assert.equal((await call('POST','/v1/pair',{ protocol: spec.protocol, code })).status,403);
   code = server.pair();
-  token = parse(await call('POST','/v1/pair',{ protocol: 1, code })).token;
-  assert.equal((await call('POST','/v1/pair',{ protocol: 1, code })).status,403);
+  token = parse(await call('POST','/v1/pair',{ protocol: spec.protocol, code })).token;
+  assert.equal((await call('POST','/v1/pair',{ protocol: spec.protocol, code })).status,403);
   assert.equal((await call('POST','/v1/snapshot',{ protocol:1, library, current:null },{credentials:'0'.repeat(64)})).status,401);
-  assert.equal((await call('POST','/v1/snapshot',{ protocol:1, library:randomUUID(), current:null })).status,409);
-  assert.equal((await call('POST','/v1/snapshot',{ protocol:2, library, current:null })).status,409);
+  assert.equal((await call('POST','/v1/snapshot',{ protocol:spec.protocol, library:randomUUID(), current:null })).status,409);
+  assert.equal((await call('POST','/v1/snapshot',{ protocol:1, library, current:null })).status,409);
+  const uploads = '/v2/create-operations/capabilities';
+  assert.equal((await call('GET', uploads)).status, 409);
+  assert.equal((await call('GET', uploads, undefined, { protocol: spec.protocol })).status, 200);
   assert.equal((await call('GET','/_chronicle/instance')).status,404);
 
   const reports = [];
   async function sync(label, afterManifest, failBeforeSwap = false) {
     meter = { case: label, upload: 0, download: 0, images: 0, structure: 0, peakTemp: 0 };
     const started = performance.now();
-    const manifest = parse(await call('POST','/v1/snapshot',{ protocol: 1, library, current: known }));
+    const manifest = parse(await call('POST','/v1/snapshot',{ protocol: spec.protocol, library, current: known }));
     if (!manifest.unchanged) {
       const session = '/v1/snapshot/' + manifest.session;
       await afterManifest?.();
@@ -172,15 +177,15 @@ try {
   const bad = store.uploadDocumentImage(owner,syntheticPng(512),'image/png');
   write('源图损坏场景',[bad]);
   desktop.prepare('UPDATE images SET bytes=? WHERE id=?').run(syntheticPng(512),bad.attachmentId);
-  const manifest = parse(await call('POST','/v1/snapshot',{ protocol:1, library, current:known }));
+  const manifest = parse(await call('POST','/v1/snapshot',{ protocol:spec.protocol, library, current:known }));
   const structurePath = '/v1/snapshot/'+manifest.session+'/structure';
   assert.deepEqual((await call('GET',structurePath)).bytes,(await call('GET',structurePath)).bytes);
   assert.equal((await call('GET','/v1/snapshot/'+manifest.session+'/image/'+bad.attachmentId)).status,422);
   await call('DELETE','/v1/snapshot/'+manifest.session);
   desktop.exec('CREATE TABLE incompatible (id TEXT)');
-  assert.equal((await call('POST','/v1/snapshot',{ protocol:1, library, current:known })).status,422);
+  assert.equal((await call('POST','/v1/snapshot',{ protocol:spec.protocol, library, current:known })).status,422);
   await server.revoke('all');
-  assert.equal((await call('POST','/v1/snapshot',{ protocol:1, library, current:known })).status,401);
+  assert.equal((await call('POST','/v1/snapshot',{ protocol:spec.protocol, library, current:known })).status,401);
   console.table(reports);
   console.log('PASS TLS pin, expiry, attempt cap, device revocation, schema, images, snapshot isolation and aborted swap');
 } finally {
