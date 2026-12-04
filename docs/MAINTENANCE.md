@@ -137,4 +137,9 @@ $apk = Read-Host '粘贴本次构建输出的 UI QA APK 完整路径'
 Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart
 ```
 
-重启后先运行 `-accel-check`，确认 WHPX 可用再按本节命令启动 AVD。ADB 安装、合成快照导入、点击、滑动、输入、软键盘和截图均待虚拟机启动后执行。
+重启后 `emulator -accel-check` 返回 0，确认 WHPX 10.0.22631 可用。用原 SDK 的 Emulator 37.1.11 和 `-no-window -no-snapshot -gpu software` 启动独立 AVD，ADB 确认 Android API 35、1080 × 2400、420 dpi。该次运行的 WebView 为 124.0.6367.219，输入法为 `com.google.android.inputmethod.latin`。
+
+- **安装和导入通过。** ADB 安装 QA 包，从空库通过系统文件选择器导入合成快照，作品库显示 11 项。点击跨纪元作品后可读完整长标题、简评及年代。
+- **触控和筛选入口通过。** 在时间轴上向左滑动，窗口由「公元前 5 年 — 4 年」移至「1 年 — 8 年」，点击卡片进入详情。知识详情显示合成正文、子级标签与关联作品，筛选弹层能展开上下级标签。本次合成附件为 1×1 像素，未据此判断正常尺寸图片的显示质量。
+- **输入、键盘及持久化通过。** 用 ADB 输入草稿标题和正文。截图确认键盘弹出时焦点在正文且保存仍可见，系统返回键收起键盘后标题与正文保留。点击保存，强制停止 QA 应用后重启，重新打开后两段输入均可读。
+- 截图位于 `D:\dev\Android\ChronicleQA\smoke-2026-12-04`，含键盘打开、关闭、重开详情及总览。模拟器内保留合成库和草稿以便复用。本轮覆盖 WebView → Bridge → Android 原生存储的模拟器路径。#31 的长文布局及 #32 的无标签逻辑仍按各自 Issue 验收，模拟器未与任何 LAN 实例配对。
