@@ -58,3 +58,83 @@
 - 固定源码提交后，运行 `npm ci` 和 `npm test`。Windows 使用 `scripts/build-portable.ps1 -Ref <SHA>`。Android 用仓库中的 `android/build.ps1` 与原有私有签名，构建环境和参数见源码的 `android/README.md`。用 `Get-FileHash -Algorithm SHA256` 核对包，用 `apksigner verify --print-certs <APK>` 核对 Android 证书。升级须保持应用 ID 和签名，使用更高的 versionCode 做覆盖安装。
 - 桌面 V9.2/alpha.3（schema 2）无法接收 alpha.4 的知识上传；alpha.4 权威端启用上传后使用 schema 3，继续提供 schema 2 手机快照。旧 alpha.3 手机可读兼容快照，但无法识别 alpha.4 的 Outbox。先升级并核对电脑权威库与备份，再验证手机连接。回退前先处理或导出待同步原稿，保留升级前备份；不能让旧桌面或旧手机包直接接管更高版本的在用数据。
 - 第二台 Windows 实机、物理断网、跨电脑迁移尚未验证。家庭电脑正常关机、次日启动后能否继续同步，由用户日常使用核对。隔离验证记录见 [LAN 沿革](LAN_SYNC.md) 和 [alpha.4 验收](LAN_SYNC_ALPHA4_DESIGN.md)。
+
+## Android 模拟器 UI 验收
+
+后续 [Issue #31](https://github.com/madake1/Chronicle/issues/31) 和 [Issue #32](https://github.com/madake1/Chronicle/issues/32) 优先复用 `Chronicle_UI_QA_API35`。该 AVD 使用 Android 15（API 35）Google APIs x86_64，初始竖屏配置为 1080 × 2400、420 dpi。当前缺少真实手机的分辨率与显示密度数据，1080 × 2400 是临时基线。获取手机的 `wm size`、`wm density` 和实际显示缩放后，可调整专用 AVD 的配置。系统键盘、手势导航、字体缩放和厂商定制行为仍需按需在实机确认。
+
+### 环境和启动
+
+SDK、JDK、AVD 与构建产物放在软件盘 `D:\dev\Android`。首次配置时，使用 SDK 的 `cmdline-tools\latest\bin\sdkmanager.bat` 安装 `system-images;android-35;google_apis;x86_64`，用 `avdmanager.bat create avd -n Chronicle_UI_QA_API35 -k "system-images;android-35;google_apis;x86_64" -d pixel_6` 建立配置。在专用 AVD 的 `config.ini` 中设置 `hw.lcd.width=1080`、`hw.lcd.height=2400`、`hw.lcd.density=420` 和 `hw.keyboard=no`。
+
+```powershell
+$env:ANDROID_HOME = 'D:\dev\Android\sdk'
+$env:JAVA_HOME = 'D:\dev\Android\jdk\jdk17'
+$qa = 'D:\dev\Android\ChronicleQA'
+$env:ANDROID_AVD_HOME = Join-Path $qa 'avd'
+$emu = Join-Path $env:ANDROID_HOME 'emulator\emulator.exe'
+$adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
+& $emu -list-avds
+& $emu -accel-check
+& $emu -avd Chronicle_UI_QA_API35 -port 5556 -no-snapshot -gpu software
+```
+
+启动命令占用终端。另开 PowerShell 执行下列命令，沿用上面的变量定义。若 5556 被占用，选可用偶数端口并同步更新序列号。
+
+```powershell
+$serial = 'emulator-5556'
+& $adb devices -l
+$avdName = (& $adb -s $serial emu avd name | Select-Object -First 1)
+if ($avdName -ne 'Chronicle_UI_QA_API35') { throw 'ADB 目标不是 Chronicle QA AVD' }
+& $adb -s $serial shell getprop sys.boot_completed
+& $adb -s $serial shell wm size
+& $adb -s $serial shell wm density
+```
+
+`sys.boot_completed` 返回 `1` 后再安装。Windows 优先使用 Windows Hypervisor Platform。若 `-accel-check` 未报告可用加速，由管理员启用 Windows 功能 `HypervisorPlatform`，保存其他工作并重启后复查。参见 [Android Emulator 加速配置](https://developer.android.com/studio/run/emulator-acceleration)。
+
+### 合成数据和冒烟命令
+
+在包含 `-UiQa` 的 Android UI 工作树根目录执行。该参数使用 `com.chronicle.knowledge.uiqa` 和应用自己的数据目录。使用仅供 QA 的 PKCS12 签名，口令从本机受保护的凭据载入 `CHRONICLE_ANDROID_SIGNING_PASSWORD`。本机 QA 密钥为 `$qa\uiqa.p12`，口令由同一 Windows 用户保存在 `$qa\uiqa-password.dpapi`。虚拟机保持无个人账号、无正式资料、无正式 LAN 配对。所有 ADB 操作指定已核对的模拟器序列号。
+
+```powershell
+npm ci
+npm test
+$env:CHRONICLE_ANDROID_SIGNING_PASSWORD = Get-Content "$qa\uiqa-password.dpapi" |
+    ConvertTo-SecureString | ConvertFrom-SecureString -AsPlainText
+try {
+    ./android/build.ps1 -UiQa -Keystore "$qa\uiqa.p12" -OutputRoot "$qa\build"
+} finally {
+    Remove-Item Env:CHRONICLE_ANDROID_SIGNING_PASSWORD
+}
+$fixture = Join-Path $qa "chronicle-synthetic-$([guid]::NewGuid().ToString('N')).sqlite"
+node android/synthetic-snapshot.mjs $fixture
+$apk = Read-Host '粘贴本次构建输出的 UI QA APK 完整路径'
+& $adb -s $serial install -r $apk
+& $adb -s $serial push $fixture /sdcard/Download/chronicle-qa.sqlite
+& $adb -s $serial shell am start -W -n com.chronicle.knowledge.uiqa/com.chronicle.knowledge.MainActivity
+```
+
+1. 在空 QA 库通过菜单「导入桌面备份」，在系统文件选择器选 `Download/chronicle-qa.sqlite` 并确认。检查长标题作品和时间轴，滑动后打开卡片。切换知识库，打开「合成知识」，核对正文、图片及层级标签。
+2. 新建手机草稿，点击输入框确认软键盘可见，输入 `QA smoke title` 和合成正文。按返回键收起键盘后保存，重新打开核对文字。已导入的桌面知识与新建草稿分别检查。
+3. 用 `adb shell uiautomator dump` 取原生控件坐标，WebView 内部坐标可按截图定位。点击用 `input tap X Y`，滑动用 `input swipe X1 Y1 X2 Y2 350`，输入示例用 `input text QA%ssmoke%stitle`，收键盘用 `input keyevent KEYCODE_BACK`。每条命令的前缀均为 `& $adb -s $serial shell`。键盘开、关和保存后各截图一次。使用 `pull` 将 PNG 原样保存到 Windows。
+
+```powershell
+& $adb -s $serial shell screencap -p /sdcard/Download/chronicle-ui.png
+& $adb -s $serial pull /sdcard/Download/chronicle-ui.png "$qa\chronicle-ui.png"
+& $adb -s $serial emu kill
+```
+
+重复安装保留 QA 数据。需要从空库重测时，先核对 AVD 名和包名，再对该 AVD 的 `com.chronicle.knowledge.uiqa` 执行 `pm clear`。记录 APK 所含源码提交、分辨率、密度、WebView/输入法、截图与结果。#31 另加足够长的合成草稿，检查正文中段的返回、编辑、标题、标签、保存和键盘遮挡。#32 用已标记的合成知识与无标签草稿，验证补标签、搜索、专题组合和重置。
+
+### 2026-12-04 基线记录
+
+- 复用 `D:\dev\Android\sdk` 的 Platform 35、Build Tools 36.0.0、ADB 37.0.1 和 Emulator 37.1.11。补齐命令行工具和 Android 15 Google APIs x86_64 镜像 r9。原 API 37.1 镜像目录仅有安装残留。AVD 配置和产物位于 `D:\dev\Android\ChronicleQA`。
+- 源码 `2a2e63859cc6` 的 `10.0.0-alpha.4`（versionCode `1000007`）已通过 `-UiQa` 构建、签名验证及包名检查。`npm test` 通过 62 项，合成快照通过 SQLite `quick_check`。
+- 主机固件虚拟化已启用，`emulator -accel-check` 未发现可用加速。Emulator 37.1.11 在软件模式下启动崩溃（`0xC0000005`）。单独解包的 37.3.10 默认拒绝软件 CPU 模式，显式开启其 TCG 后也在 ADB 上线前以同一错误退出。当前会话运行 DISM 返回 740，需要管理员权限。请在管理员 PowerShell 启用 Windows Hypervisor Platform 并在方便时重启。
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart
+```
+
+重启后先运行 `-accel-check`，确认 WHPX 可用再按本节命令启动 AVD。ADB 安装、合成快照导入、点击、滑动、输入、软键盘和截图均待虚拟机启动后执行。
