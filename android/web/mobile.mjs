@@ -364,6 +364,53 @@ function renderTags(values) {
 function draftValue() {
   return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
 }
+
+const draftTools = $('draft-tools');
+const compactTools = $('draft-tools-compact');
+const formatTools = $('draft-format');
+const formatToggle = $('draft-tools-toggle');
+const draftTitle = $('title');
+let draftToolsOpen = false;
+let draftViewportWidth = 0;
+let draftViewportHeight = 0;
+
+function updateDraftTools() {
+  if (screen !== 'draft') return;
+  if (innerWidth !== draftViewportWidth) {
+    draftViewportWidth = innerWidth;
+    draftViewportHeight = innerHeight;
+  }
+  draftViewportHeight = Math.max(draftViewportHeight, innerHeight);
+  const keyboardOpen = draftViewportHeight - innerHeight > 100;
+  const passedTitle = content.scrollTop > 0 &&
+    draftTitle.parentElement.getBoundingClientRect().bottom <= content.getBoundingClientRect().top;
+  const compact = keyboardOpen || passedTitle;
+  if (!compact) draftToolsOpen = false;
+  draftTools.toggleAttribute('data-compact', compact);
+  compactTools.hidden = !compact;
+  formatTools.hidden = compact && !draftToolsOpen;
+  formatToggle.setAttribute('aria-expanded', String(draftToolsOpen));
+  formatToggle.textContent = draftToolsOpen ? '正文格式 ▴' : '正文格式 ▾';
+}
+
+function updateDraftToolsTitle() {
+  $('draft-tools-title').textContent = draftTitle.value.trim() || '无标题知识';
+}
+
+content.addEventListener('scroll', updateDraftTools, { passive: true });
+window.addEventListener('resize', updateDraftTools);
+draftTitle.addEventListener('input', updateDraftToolsTitle);
+formatToggle.addEventListener('pointerdown', event => event.preventDefault());
+formatToggle.onclick = () => {
+  draftToolsOpen = !draftToolsOpen;
+  updateDraftTools();
+};
+$('editor').addEventListener('beforeinput', () => {
+  if (!draftToolsOpen) return;
+  draftToolsOpen = false;
+  updateDraftTools();
+});
+
 function openDraft(note) {
   if (syncBusy || syncState.readonly && note.revision && !editablePending(note)) throw new Error('同步副本或等待确认的知识只读');
   positions.set(screen, content.scrollTop);
@@ -397,6 +444,10 @@ function openDraft(note) {
     onError: report,
   });
   editor.setDocument(note.document);
+  formatTools.replaceChildren($('editor').querySelector('.rich-toolbar'));
+  draftToolsOpen = false;
+  updateDraftToolsTitle();
+  updateDraftTools();
   baseline = JSON.stringify(draftValue());
 }
 function closeDraft() {

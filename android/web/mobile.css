@@ -83,11 +83,17 @@ label input:not([type=checkbox]),input[type=search] { display:block; width:100% 
 #filter-fields .quick-filters label { padding:0 .45rem; border-radius:.65rem; background:var(--soft); color:var(--accent) }
 #filter-apply { background:var(--primary); color:var(--on-primary) }
 #draft .tiptap { min-height:14rem }
-#editor { min-width:0; margin:.6rem 0 }
-#editor .rich-toolbar { padding:.35rem; gap:.3rem; background:var(--panel); border-radius:.65rem }
-#editor .rich-toolbar :is(button, summary) { min-height:40px }
-#editor .rich-toolbar summary { display:flex; align-items:center }
-#editor .rich-toolbar summary::after { content:'⌄'; padding-inline-start:.25rem }
+#editor { min-width:0; margin:0 0 .6rem }
+#draft-tools { position:sticky; top:0; z-index:2; margin-top:.6rem; background:var(--bg) }
+#draft-tools-compact:not([hidden]) { display:flex; align-items:center; gap:.5rem; padding:.25rem .4rem; background:var(--panel); border:1px solid var(--line); border-radius:.65rem }
+#draft-tools-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#draft-tools-toggle { flex:none; font-size:.85rem }
+#draft-tools[data-compact] #draft-format { position:absolute; inset:100% 0 auto }
+#draft-tools .rich-toolbar { padding:.35rem; gap:.3rem; background:var(--panel); border-radius:.65rem }
+#draft-tools .rich-toolbar :is(button, summary) { min-height:40px }
+#draft-tools .rich-toolbar summary { display:flex; align-items:center }
+#draft-tools .rich-toolbar summary::after { content:'⌄'; padding-inline-start:.25rem }
+body.editing main { scroll-padding-top:3.5rem }
 .note-preview { overflow-wrap:anywhere; overflow-x:auto; font-size:1rem; line-height:1.65 }
 .note-preview p { margin:.65em 0 }
 .note-preview pre { max-width:100%; overflow:auto }

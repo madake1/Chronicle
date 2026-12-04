@@ -75,6 +75,13 @@
     </section>
     <section id="draft" hidden>
       <label>标题（可选）<input id="title" maxlength="180"></label>
+      <div id="draft-tools">
+        <div id="draft-tools-compact" hidden>
+          <span id="draft-tools-title"></span>
+          <button type="button" id="draft-tools-toggle" aria-expanded="false" aria-controls="draft-format">正文格式 ▾</button>
+        </div>
+        <div id="draft-format"></div>
+      </div>
       <div id="editor"></div>
       <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       <details><summary>标签</summary><div id="tags"></div>
