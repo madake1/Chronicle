@@ -145,16 +145,7 @@ function knowledgeCard(note) {
   }
   const chips = el('span');
   chips.className = 'tag-chips';
-  for (const id of note.tagIds ?? []) {
-    const tag = tagIndex.get(id);
-    if (!tag) continue;
-    let hash = 0;
-    for (const char of tagRoot(tag, tagIndex)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
-    const chip = el('span', tag.name);
-    chip.className = 'tag-chip';
-    chip.dataset.tone = hash % 4;
-    chips.append(chip);
-  }
+  chips.append(...tagChips(note.tagIds));
   const date = (note.updatedAt || note.createdAt)?.slice(0, 10);
   if (chips.childElementCount || date) {
     const metadata = el('span');
@@ -176,8 +167,19 @@ function knowledgeCard(note) {
   }
   return item;
 }
-function tagNames(ids = []) {
-  return ids.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean).join(' · ');
+function tagChips(ids) {
+  const chips = [];
+  for (const id of ids ?? []) {
+    const tag = tagIndex.get(id);
+    if (!tag) continue;
+    let hash = 0;
+    for (const char of tagRoot(tag, tagIndex)) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+    const chip = el('span', tag.name);
+    chip.className = 'tag-chip';
+    chip.dataset.tone = hash % 4;
+    chips.push(chip);
+  }
+  return chips;
 }
 
 const experienceDate = work => work.experience?.endedOn ?? work.experience?.startedOn ?? '';
@@ -250,7 +252,12 @@ function read(id) {
   current = call('get', { id });
   activeId = id;
   $('read-title').textContent = label(current);
-  $('read-tags').textContent = [tagNames(current.tagIds), queueLabel(current)].filter(Boolean).join(' · ');
+  const chips = tagChips(current.tagIds);
+  $('read-tags').replaceChildren(...chips);
+  $('read-tags').hidden = !chips.length;
+  const queue = queueLabel(current);
+  $('read-queue').textContent = queue ?? '';
+  $('read-queue').hidden = !queue;
   $('body').innerHTML = renderPersonalDocument(current.document, name => assetPath(id) + '/' + name);
   related($('knowledge-related'), ['knowledge:' + id]);
   view('reader');
