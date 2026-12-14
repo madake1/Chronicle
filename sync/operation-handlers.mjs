@@ -128,7 +128,7 @@ export function operationHandlers(db, store) {
     'knowledge:create': knowledge,
     'knowledge:update': {
       images: ({ payload }) => Array.isArray(payload.changes) && payload.changes.length > 0 &&
-        payload.changes.every(key => ['title', 'tagIds', 'document'].includes(key)) ? documentImages(payload, false) : null,
+        payload.changes.every(key => ['title', 'tagIds', 'document'].includes(key)) ? documentImages(payload, payload.changes.includes('document')) : null,
       check: checkKnowledge,
       reusable({ entityId, images }) {
         const owned = new Map(db.prepare('SELECT name,image_id FROM document_images WHERE document_id=?')

@@ -650,6 +650,7 @@ function openDraft(note) {
   $('tag-name').value = '';
   renderTags(note.tagIds ?? []);
   view('draft');
+  if (note.pendingTagRemoval && !note.queueStatus) report(new Error('标签删除待同步，请先同步标签，再重新打开这条知识。'));
   const authorization = granted;
   editor = createRichEditor($('editor'), {
     assetsUrl: () => assetPath(id),
@@ -682,7 +683,7 @@ function closeDraft() {
   return true;
 }
 function hasBody(node) {
-  return node.type === 'image' || Boolean(node.text?.trim()) || node.content?.some(hasBody);
+  return node.type === 'image' && Boolean(node.attrs?.attachmentId) || Boolean(node.text?.trim()) || node.content?.some(hasBody);
 }
 
 $('new').onclick = attempt(() => screen === 'journal' ? journal.create() : openDraft({ id: crypto.randomUUID(), revision: null }));
@@ -750,25 +751,25 @@ $('save').onclick = attempt(async () => {
   if (saving) return;
   if (editor.pending()) throw new Error('请等待图片处理完成');
   const draft = draftValue(editor.documentForSave());
-  if (!hasBody(draft.document) && !current.metadataVersion) throw new Error('请填写知识正文');
+  const original = JSON.parse(baseline);
+  const changes = new Set(current.changes ?? []);
+  for (const key of ['title', 'document', 'tagIds']) {
+    if (JSON.stringify(original[key]) !== JSON.stringify(draft[key])) changes.add(key);
+  }
+  if ((!current.metadataVersion || changes.has('document')) && !hasBody(draft.document)) throw new Error('请填写知识正文');
   validatePersonalDocument(draft.document, name => granted.get(name));
   saving = $('save').disabled = true;
   editor.setEditable(false);
   try {
-    const input = { ...draft, id: current.id, revision: current.revision };
+    const input = { ...draft, id: current.id, revision: current.revision, changes: [...changes] };
     if (syncState.readonly && current.metadataVersion) {
       if (!$('knowledge-conflict').hidden && !confirmedKnowledge) {
         $('knowledge-review-status').textContent = '请先查看并确认电脑端版本。';
         $('knowledge-conflict').scrollIntoView({ block: 'center' });
         return;
       }
-      const original = JSON.parse(baseline);
-      const changes = new Set(current.changes ?? []);
-      for (const key of ['title', 'document', 'tagIds']) {
-        if (JSON.stringify(original[key]) !== JSON.stringify(draft[key])) changes.add(key);
-      }
       if (!changes.size) call('outboxClose');
-      else call('outboxUpdate', { ...input, changes: [...changes], metadataVersion: current.metadataVersion,
+      else call('outboxUpdate', { ...input, metadataVersion: current.metadataVersion,
         confirmedRevision: confirmedKnowledge?.revision, confirmedMetadata: confirmedKnowledge?.metadataVersion });
     } else call(syncState.readonly ? 'outboxSave' : 'save', input);
     editor.destroy();

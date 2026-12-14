@@ -179,22 +179,44 @@ final class Outbox implements AutoCloseable {
         if (id.equals(editing)) draftImages.remove(name);
     }
 
-    JSONObject save(String library, JSONObject input) throws Exception {
-        return save(library, input, Entity.KNOWLEDGE, null, false);
+    private static final String SYNC_TAGS = "标签删除待同步，请先同步标签，再重新打开这条知识。";
+
+    JSONObject knowledgeDetail(String library, Library replica, String id) throws Exception {
+        Item pending = find(library, id);
+        JSONObject note = pending == null ? KnowledgeBridge.snapshot(replica, id) : view(pending);
+        // Only project the displayed assignments. The snapshot's version and review stay authoritative.
+        JSONArray raw = note.getJSONArray("tagIds");
+        JSONObject one = new JSONObject().put("tags", replica.knowledgeTags()).put("notes", new JSONArray().put(note));
+        projectTags(one, items(library), "knowledge-tag:");
+        if (!raw.toString().equals(note.getJSONArray("tagIds").toString())) note.put("pendingTagRemoval", true);
+        return note;
+    }
+
+    private boolean deletionAfter(String library, Item previous) throws Exception {
+        boolean later = false;
+        for (Item item : items(library)) {
+            if (item.op.equals(previous.op)) later = true;
+            if (later && item.id.startsWith("knowledge-tag:") && !item.status.equals("rejected") &&
+                    Operation.decode(item).fields.isNull("after")) return true;
+        }
+        return false;
+    }
+
+    JSONObject save(String library, JSONObject input, Library replica) throws Exception {
+        return save(library, input, Entity.KNOWLEDGE, replica, false, false);
     }
 
     JSONObject saveKnowledge(String library, JSONObject input, Library replica, boolean deleting) throws Exception {
-        return save(library, input, Entity.KNOWLEDGE, replica, deleting);
+        return save(library, input, Entity.KNOWLEDGE, replica, deleting, true);
     }
 
     JSONObject saveJournal(String library, JSONObject input, Library journal, boolean deleting) throws Exception {
-        return save(library, input, Entity.JOURNAL, journal, deleting);
+        return save(library, input, Entity.JOURNAL, journal, deleting, false);
     }
 
-    private JSONObject save(String library, JSONObject input, Entity entity, Library journal, boolean deleting) throws Exception {
+    private JSONObject save(String library, JSONObject input, Entity entity, Library replica, boolean deleting, boolean knowledgeEdit) throws Exception {
         String id = input.getString("id");
         boolean journalEntry = entity == Entity.JOURNAL;
-        boolean knowledgeEdit = !journalEntry && journal != null;
         String entryId = journalEntry ? id.substring("journal:".length()) : id;
         Item previous = find(library, id);
         editable(library, id);
@@ -208,13 +230,29 @@ final class Outbox implements AutoCloseable {
             String tag = tags.getString(i);
             require(tag.matches("[a-zA-Z0-9_-]{1,100}") && tagIds.add(tag), "标签无效");
         }
+        boolean moveToTail = false;
+        if (!journalEntry && previous == null && knowledgeEdit) {
+            require(!knowledgeDetail(library, replica, id).optBoolean("pendingTagRemoval"), SYNC_TAGS);
+        } else if (!journalEntry && previous != null) {
+            // An earlier draft is part of the impact confirmed for a later tag deletion.
+            // Keep its original assignment and position when the user only edits content.
+            JSONArray visible = knowledgeDetail(library, replica, id).getJSONArray("tagIds");
+            boolean same = visible.length() == tagIds.size();
+            for (int i = 0; same && i < visible.length(); i++) same = tagIds.contains(visible.getString(i));
+            if (same) tags = Operation.decode(previous).fields.getJSONArray("tagIds");
+            else {
+                require(!deletionAfter(library, previous), SYNC_TAGS);
+                moveToTail = true; // The new selection may depend on a newly created tag.
+            }
+        }
         require("doc".equals(document.optString("type")) &&
                 document.toString().getBytes(StandardCharsets.UTF_8).length <= 512 * 1024, "无效正文或正文超过 512 KB");
         Map<String, String> aliases = new LinkedHashMap<>();
         if (!deleting) collect(document, aliases, 0);
-        StringBuilder plain = new StringBuilder();
-        Library.text(document, plain);
-        require(aliases.size() <= 32 && (journalEntry || knowledgeEdit || !plain.toString().trim().isEmpty() || !aliases.isEmpty()), "请填写正文或减少图片数量");
+        require(aliases.size() <= 32, "请减少图片数量");
+        if (!journalEntry && !deleting && (!knowledgeEdit || Library.writesKnowledgeBody(input))) {
+            Library.requireKnowledgeBody(document, !aliases.isEmpty());
+        }
         JSONArray images = new JSONArray();
         Map<String, Library.Upload> existingImages = new LinkedHashMap<>();
         Set<String> hashes = new HashSet<>();
@@ -236,8 +274,8 @@ final class Outbox implements AutoCloseable {
                         mime = cursor.getString(0);
                         size = cursor.getInt(1);
                     } else {
-                        Library.Image original = journalEntry ? journal.journalImage(entryId, name) :
-                                knowledgeEdit ? journal.image(entryId, name) : null;
+                        Library.Image original = journalEntry ? replica.journalImage(entryId, name) :
+                                knowledgeEdit ? replica.image(entryId, name) : null;
                         require(original != null && hash.equals(LanSync.hash(original.bytes())), "附件不属于当前条目");
                         mime = original.mime();
                         size = original.bytes().length;
@@ -253,7 +291,7 @@ final class Outbox implements AutoCloseable {
         JSONObject fields = new JSONObject().put("title", title).put("tagIds", tags).put("document", document);
         String base = null;
         if (journalEntry) {
-            String actual = Library.scalar(journal.getReadableDatabase(), "SELECT revision FROM journal WHERE id = ?", entryId);
+            String actual = Library.scalar(replica.getReadableDatabase(), "SELECT revision FROM journal WHERE id = ?", entryId);
             require(java.util.Objects.equals(Journal.nullable(input, "revision"),
                     previous == null ? actual : previous.op), "手记已变更，请重新打开后核对");
             base = previous == null ? actual : Operation.decode(previous).expectedRevision;
@@ -271,15 +309,14 @@ final class Outbox implements AutoCloseable {
             }
             fields.put("date", Library.journalDate(input));
         } else if (knowledgeEdit) {
-            base = KnowledgeBridge.prepare(journal, previous, input, fields, deleting);
+            base = KnowledgeBridge.prepare(replica, previous, input, fields, deleting);
         }
         Action action = deleting ? Action.DELETE : base == null ? Action.CREATE : Action.UPDATE;
         String payload = new Operation(entity, action, entryId, op, library, base, fields, images).encode().toString();
         String hash = LanSync.hash(payload.getBytes(StandardCharsets.UTF_8));
         db.beginTransaction();
         try {
-            // A revised note may refer to a tag created after its original draft.
-            if (!journalEntry && previous != null) db.execSQL("UPDATE pending SET rowid=(SELECT max(rowid)+1 FROM pending) WHERE op=?",
+            if (moveToTail) db.execSQL("UPDATE pending SET rowid=(SELECT max(rowid)+1 FROM pending) WHERE op=?",
                     new Object[]{previous.op});
             db.execSQL("INSERT INTO pending VALUES (?, ?, ?, 'draft', ?, ?, NULL) " +
                     "ON CONFLICT(library,id) DO UPDATE SET op=excluded.op,status='draft',payload=excluded.payload," +
@@ -521,6 +558,11 @@ final class Outbox implements AutoCloseable {
 
     void delete(String library, String id) throws Exception {
         editable(library, id);
+        Item previous = find(library, id);
+        if (previous != null && !id.startsWith("journal:") && previous.status.equals("draft") &&
+                Operation.decode(previous).action != Action.DELETE) {
+            require(!deletionAfter(library, previous), SYNC_TAGS);
+        }
         db.beginTransaction();
         try {
             db.execSQL("DELETE FROM pending WHERE library=? AND id=?", new Object[]{library, id});

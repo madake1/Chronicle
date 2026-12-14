@@ -159,6 +159,20 @@ try {
     assert.equal(state().title, 'Title only');
     assert.deepEqual(store.readStructuredDocument(owner), unchanged);
 
+    const draftId = randomUUID();
+    assert.equal((await instrument('outbox-save', ['-e', 'knowledgeId', draftId, '-e', 'tag', ids.child])).status, 'draft');
+    const beforeRemoval = state();
+    assert.equal((await step('web-order')).queued, 2);
+    assert.equal((await step('sync')).queued, 0);
+    const created = store.syncKnowledgeState(draftId);
+    assert.equal(created.title, 'Retitled draft');
+    assert.deepEqual(created.tagIds, state().tagIds);
+    assert.equal(state().tagIds.length, 1);
+    assert.notEqual(state().tagIds[0], ids.child);
+    assert.equal(state().title, beforeRemoval.title);
+    assert.equal(state().revision, beforeRemoval.revision);
+    assert.equal(desktop.prepare('SELECT id FROM tags WHERE id=?').get(ids.child), undefined);
+
     assert.equal((await step('web-delete')).status, 'draft');
     desktop.prepare('UPDATE article_blocks SET id=? WHERE knowledge_id=?').run(randomUUID(), ids.note);
     assert.equal((await step('sync')).receipt.code, 'knowledge-version-conflict');

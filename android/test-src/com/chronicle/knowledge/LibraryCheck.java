@@ -181,6 +181,15 @@ public final class LibraryCheck extends Instrumentation {
                 }
             }
             if (operation.equals("knowledge-tags")) {
+                JSONObject empty = KnowledgeBridge.snapshot(old, id).put("changes", new JSONArray().put("document"))
+                        .put("document", new JSONObject().put("type", "doc"));
+                outbox.beginEdit(key, id);
+                try {
+                    outbox.saveKnowledge(key, empty, old, false);
+                    throw new AssertionError("blank knowledge body accepted");
+                } catch (Library.UserError expected) {
+                    check(expected.getMessage().contains("请填写知识正文") && outbox.find(key, id) == null, "blank edit left a draft");
+                } finally { outbox.stopEdit(); }
                 String tag = arguments.getString("tag"), parent = arguments.getString("parent");
                 for (boolean deleting : new boolean[]{false, true}) {
                     JSONObject listing = Outbox.projectTags(old.list(), outbox.items(key), "knowledge-tag:");
@@ -338,11 +347,11 @@ public final class LibraryCheck extends Instrumentation {
                         .put(new JSONObject().put("type", "paragraph").put("content", body)));
                 JSONObject draft = new JSONObject().put("id", id).put("title", "Synthetic outbox")
                         .put("tagIds", tag == null ? new JSONArray() : new JSONArray().put(tag)).put("document", document);
-                outbox.save(library, draft);
+                outbox.save(library, draft, old);
                 if (operation.equals("outbox-delete-test")) {
                     String first = outbox.find(library, id).op();
                     outbox.beginEdit(library, id);
-                    outbox.save(library, draft.put("title", "Synthetic revised outbox"));
+                    outbox.save(library, draft.put("title", "Synthetic revised outbox"), old);
                     check(!first.equals(outbox.find(library, id).op()), "local revision not saved");
                     outbox.delete(library, id);
                     check(outbox.find(library, id) == null, "local delete did not clear draft");

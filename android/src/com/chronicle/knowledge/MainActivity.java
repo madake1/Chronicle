@@ -199,8 +199,7 @@ public class MainActivity extends Activity {
                         }
                         case "get" -> {
                             String id = input.getString("id");
-                            Outbox.Item pending = lanSync.isReplica() ? outbox.find(lanSync.libraryId(), id) : null;
-                            if (pending != null) yield outbox.view(pending);
+                            if (lanSync.isReplica()) yield outbox.knowledgeDetail(lanSync.libraryId(), library, id);
                             yield KnowledgeBridge.snapshot(library, id);
                         }
                         case "workNote" -> library.workNote(input.getString("id"));
@@ -271,7 +270,7 @@ public class MainActivity extends Activity {
                             if (item != null && (Outbox.Operation.decode(item).action() != Outbox.Action.CREATE ||
                                     !item.op().equals(input.optString("revision"))) ||
                                     item == null && !input.isNull("revision")) throw new Library.UserError("请重新打开手机稿");
-                            yield outbox.save(lanSync.libraryId(), input);
+                            yield outbox.save(lanSync.libraryId(), input, library);
                         }
                         case "outboxUpload" -> outbox.upload(lanSync.libraryId(), input);
                         case "outboxDiscard" -> {

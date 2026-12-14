@@ -321,6 +321,21 @@ final class Library extends SQLiteOpenHelper {
         return date;
     }
 
+    static boolean writesKnowledgeBody(JSONObject input) throws Exception {
+        if (input.isNull("revision") || !input.has("changes")) return true;
+        JSONArray changes = input.getJSONArray("changes");
+        for (int i = 0; i < changes.length(); i++) if ("document".equals(changes.getString(i))) return true;
+        return false;
+    }
+
+    static void requireKnowledgeBody(JSONObject body, boolean hasImage) throws Exception {
+        if (hasImage) return;
+        StringBuilder plain = new StringBuilder();
+        text(body, plain);
+        require(plain.codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c) && c != 0xfeff),
+                "请填写知识正文");
+    }
+
     JSONObject save(JSONObject input) throws Exception { return save(input, false); }
 
     JSONObject save(JSONObject input, boolean journal) throws Exception {
@@ -334,6 +349,8 @@ final class Library extends SQLiteOpenHelper {
                 "doc".equals(body.optString("type")), "正文或标题无效");
         Map<String, String> images = new LinkedHashMap<>();
         attachments(body, images, 0);
+        boolean writeBody = !journal && writesKnowledgeBody(input);
+        if (writeBody) requireKnowledgeBody(body, !images.isEmpty());
         JSONArray inputTags = input.getJSONArray("tagIds");
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         for (int index = 0; index < inputTags.length(); index++) tags.add(inputTags.getString(index));
@@ -370,11 +387,11 @@ final class Library extends SQLiteOpenHelper {
             metadata.put("updatedAt", now).put("title", title);
             byte[] revision = new byte[32];
             RANDOM.nextBytes(revision);
-            String current = hex(revision);
+            String current = writeBody ? hex(revision) : expected;
             db.execSQL("INSERT INTO knowledge VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET metadata = excluded.metadata",
                     new Object[]{id, metadata.toString()});
             db.execSQL("INSERT OR IGNORE INTO relation_targets (id, knowledge_id) VALUES (?, ?)", new Object[]{key, id});
-            db.execSQL("INSERT INTO documents (id, knowledge_id, body, revision, format_version) VALUES (?, ?, ?, ?, ?) " +
+            if (writeBody) db.execSQL("INSERT INTO documents (id, knowledge_id, body, revision, format_version) VALUES (?, ?, ?, ?, ?) " +
                     "ON CONFLICT(id) DO UPDATE SET body = excluded.body, revision = excluded.revision, format_version = excluded.format_version",
                     new Object[]{key, id, encoded, current, FORMAT});
             db.execSQL("DELETE FROM knowledge_tags WHERE knowledge_id = ?", new Object[]{id});
@@ -383,6 +400,7 @@ final class Library extends SQLiteOpenHelper {
                 require(scalar(db, "SELECT id FROM tags WHERE id = ?", tag) != null, "标签已不存在");
                 db.execSQL("INSERT INTO knowledge_tags VALUES (?, ?, ?)", new Object[]{id, tag, position++});
             }
+            if (!writeBody) return new JSONObject().put("revision", current);
             db.execSQL("DELETE FROM document_images WHERE document_id = ?", new Object[]{key});
             for (Map.Entry<String, String> image : images.entrySet()) {
                 db.execSQL("INSERT INTO document_images VALUES (?, ?, ?)", new Object[]{key, image.getKey(), image.getValue()});

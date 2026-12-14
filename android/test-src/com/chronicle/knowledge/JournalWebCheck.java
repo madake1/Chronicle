@@ -85,7 +85,12 @@ final class JournalWebCheck {
     }
 
     private void verifyKnowledge(String operation) throws Exception {
-        evaluate("window.q = selector => document.querySelector(selector); q('[data-page=catalog]').click()");
+        evaluate("window.q = selector => document.querySelector(selector)");
+        if (operation.equals("knowledge-web-order")) {
+            verifyKnowledgeOrder();
+            return;
+        }
+        evaluate("q('[data-page=catalog]').click()");
         await("Boolean(q('#notes button'))");
         if (operation.equals("knowledge-web-edit")) {
             evaluate("q('#knowledge-filter').click(); q('#filter-manage-tags').click(); q('#new-root-tag').click()");
@@ -94,7 +99,9 @@ final class JournalWebCheck {
             evaluate("q('#tag-management-close').click(); q('#search').value='可搜索'; q('#search').dispatchEvent(new Event('input'))");
             await("q('#notes').textContent.includes('合成专题')");
         }
-        evaluate("q('#notes button').click()");
+        if (operation.equals("knowledge-web-delete")) {
+            evaluate("[...document.querySelectorAll('#notes button')].find(b=>b.textContent.includes('Title only')).click()");
+        } else evaluate("q('#notes button').click()");
         await("!q('#reader').hidden && !q('#reader-actions').hidden");
         if (operation.equals("knowledge-web-delete")) {
             evaluate("window.confirm = message => {window.promptText=message; return true}; q('#remove').click()");
@@ -107,7 +114,9 @@ final class JournalWebCheck {
             case "knowledge-web-edit" -> {
                 evaluate("window.md=[...document.querySelectorAll('#draft-tools button')].find(b=>b.textContent==='Markdown 源码'); md.click()");
                 await("!q('#editor .rich-source').hidden && q('#editor .rich-source').value.includes('可搜索')");
-                evaluate("md.click(); q('#title').value='Phone edit'; q('#draft .draft-tag-button').click()");
+                evaluate("window.confirm=()=>true; window.sourceQA=q('#editor .rich-source').value; q('#editor .rich-source').value='  '; q('#save').click()");
+                await("!q('#draft').hidden && q('#status').textContent.includes('请填写知识正文')");
+                evaluate("q('#editor .rich-source').value=sourceQA; md.click(); q('#title').value='Phone edit'; q('#draft .draft-tag-button').click()");
                 evaluate("q('#tags input:checked').click(); q('#draft .draft-tags header button:first-child').click()");
                 await("q('#draft .draft-tag-button').textContent.includes('合成子级')");
                 evaluate("q('#draft .draft-tag-button').click()");
@@ -132,6 +141,31 @@ final class JournalWebCheck {
         }
         evaluate("q('#save').click()");
         await("!q('#reader').hidden && q('#read-queue').textContent==='待同步'");
+    }
+
+    private void verifyKnowledgeOrder() throws Exception {
+        evaluate("""
+                window.requestQA = (op, input={}) => JSON.parse(Chronicle.request(op,JSON.stringify(input)));
+                window.childQA = requestQA('list').value.tags.find(t=>t.name==='合成子级');
+                window.deletedQA = requestQA('knowledgeTag',{id:childQA.id,action:'delete',deleted:true});
+                q('[data-page=catalog]').click();
+                window.cardQA = title => [...document.querySelectorAll('#notes button')].find(b=>b.textContent.includes(title));
+                """);
+        await("deletedQA.ok && cardQA('Title only').textContent.includes('合成上级')");
+        evaluate("cardQA('Title only').click()");
+        await("q('#read-tags').textContent==='合成上级'");
+        evaluate("q('#edit').click()");
+        await("q('#tags input:checked')?.parentElement.textContent.trim()==='合成上级'");
+        evaluate("q('#title').value='Needs sync'; q('#save').click()");
+        await("!q('#draft').hidden && q('#status').textContent.includes('先同步标签')");
+        evaluate("window.confirm=()=>true; q('#cancel').click(); q('#read-title').click()");
+        await("!q('#catalog').hidden && cardQA('Synthetic outbox').textContent.includes('合成上级')");
+        evaluate("cardQA('Synthetic outbox').click()");
+        await("q('#read-tags').textContent==='合成上级'");
+        evaluate("q('#edit').click()");
+        await("q('#tags input:checked')?.parentElement.textContent.trim()==='合成上级'");
+        evaluate("q('#title').value='Retitled draft'; q('#save').click()");
+        await("!q('#reader').hidden && q('#read-title').textContent==='Retitled draft'");
     }
 
     private void verifyConflict(String expectedTags) throws Exception {

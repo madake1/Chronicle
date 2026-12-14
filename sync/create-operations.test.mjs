@@ -243,6 +243,21 @@ test('paired knowledge edits check both versions at commit, preserve unrelated f
     const baseline = state();
     const change = () => ({ ...expected(), kind: 'knowledge-update', title: 'Unedited title', tagIds: [],
       changes: ['document'], document: document('Phone body') });
+    const blank = { type: 'doc', content: [{ type: 'paragraph' }] };
+    assert.equal((await submit({ ...change(), document: blank })).code, 'invalid-note');
+    assert.equal((await submit({ ...change(), document: document('　 ') })).code, 'invalid-note');
+    assert.equal(state().revision, baseline.revision);
+    // Historical empty knowledge can still be repaired without rewriting the body.
+    const legacy = randomUUID();
+    store.writeKnowledge({ ...store.readKnowledge(), notes: [...store.readKnowledge().notes,
+      { id: legacy, title: '', tagIds: [], createdAt: new Date().toISOString() }] },
+    { id: legacy, source: blank, revision: 'b'.repeat(64) });
+    const emptyNote = store.syncKnowledgeState(legacy);
+    assert.equal((await submit({ ...change(), knowledgeId: legacy, revision: emptyNote.revision,
+      metadataVersion: knowledgeMetadataVersion(emptyNote, []), document: blank,
+      changes: ['title'], title: 'Repaired' })).status, 'committed');
+    assert.equal(store.syncKnowledgeState(legacy).title, 'Repaired');
+    assert.equal(store.syncKnowledgeState(legacy).revision, emptyNote.revision);
     const old = change();
     assert.equal((await submit(old, () => {
       db.prepare("UPDATE knowledge SET metadata=json_set(metadata,'$.title','Concurrent') WHERE id=?").run(note);
