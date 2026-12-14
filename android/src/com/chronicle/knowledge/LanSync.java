@@ -396,6 +396,12 @@ final class LanSync {
         if (capability.getBoolean("paused")) throw new Library.UserError("电脑从备份恢复后暂停写同步，待提交资料已保留");
         for (Outbox.Item item : items) {
             if (item.status().equals("uploaded") || item.status().equals("rejected")) continue;
+            Outbox.Operation operation = Outbox.Operation.decode(item);
+            if ((operation.entity() == Outbox.Entity.KNOWLEDGE_TAG ||
+                    operation.entity() == Outbox.Entity.KNOWLEDGE && operation.action() != Outbox.Action.CREATE)
+                    && !capability.optBoolean("knowledgeCrud")) {
+                throw new Library.UserError("请先升级电脑端以同步知识修改和标签，手机原稿已保留");
+            }
             progress.accept("提交离线资料");
             String path = base + item.op();
             JSONObject receipt = null;

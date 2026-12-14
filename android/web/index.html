@@ -35,7 +35,7 @@
       <label>电脑显示的证书 SHA-256 <input id="sync-pin" maxlength="95" autocomplete="off"></label>
       <label>八位配对码 <input id="sync-code" inputmode="numeric" maxlength="8" autocomplete="off"></label>
       <button id="sync-pair">配对</button><button id="sync-now">仅下载快照</button>
-      <button id="sync-upload" hidden>提交知识并同步</button>
+      <button id="sync-upload" hidden>提交并同步</button>
     </section>
     <section id="works">
       <div class="search-row"><input id="work-search" type="search" placeholder="搜索作品…" aria-label="搜索作品">
@@ -63,6 +63,7 @@
     <section id="catalog" hidden>
       <div class="search-row"><input id="search" type="search" placeholder="搜索知识…" aria-label="搜索标题、正文或标签">
         <button id="knowledge-filter">筛选</button></div>
+      <button id="knowledge-tag-rejections" hidden></button>
       <div class="list-summary"><span id="knowledge-summary"></span>
         <select id="knowledge-sort" aria-label="知识排序"><option value="createdAt">最近创建</option><option value="updatedAt">最近更新</option></select>
       </div>
@@ -77,7 +78,7 @@
     </dialog>
     <section id="journal" hidden></section>
     <section id="reader" hidden>
-      <h2 id="read-title"></h2>
+      <h2 class="knowledge-read-heading"><button id="read-title" type="button"></button></h2>
       <p id="read-tags" class="tag-chips" hidden></p><p id="read-queue" class="queue-label" hidden></p>
       <article class="note-preview" id="body"></article><div id="knowledge-related"></div>
     </section>
@@ -89,12 +90,21 @@
         </div>
         <div id="draft-format" class="mobile-draft-format"></div>
       </div>
+      <section id="knowledge-conflict" hidden>
+        <p>电脑端知识已变更，手机原稿仍保留。</p>
+        <button id="review-knowledge">查看电脑端版本</button>
+        <div id="knowledge-version" hidden>
+          <h3></h3><p class="meta"></p><article class="note-preview"></article>
+          <button id="confirm-knowledge">已核对，允许覆盖此版本的修改字段</button>
+        </div>
+        <p id="knowledge-review-status" role="status"></p>
+      </section>
       <div id="editor"></div>
       <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-      <details><summary>标签</summary><div id="tags"></div>
+      <dialog class="draft-tags" aria-label="选择标签"><div id="tags" class="draft-tag-list"></div>
         <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
           <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
-      </details>
+      </dialog>
     </section>
   </main>
   <nav class="bottom-nav" aria-label="主要页面">

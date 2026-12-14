@@ -60,7 +60,7 @@ export async function createOperations({ db, store, queueWrite, now = Date.now }
     const prefix = '/v2/create-operations/';
     const path = req.url.slice(prefix.length);
     if (path === 'capabilities' && req.method === 'GET') {
-      return [200, { version: 1, paused: Boolean(syncAuthority(db).write_paused) }];
+      return [200, { version: 1, knowledgeCrud: true, paused: Boolean(syncAuthority(db).write_paused) }];
     }
     const match = /^([a-f0-9-]{36})(?:\/(commit|images\/([a-f0-9]{64})))?$/.exec(path);
     if (path !== 'prepare' && (!match || !uuid.test(match[1]))) return error(404, 'unknown-route');

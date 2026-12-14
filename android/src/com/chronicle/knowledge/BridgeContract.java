@@ -13,7 +13,8 @@ final class BridgeContract {
     static JSONObject parse(String operation, String payload) throws Exception {
         JSONObject input = new JSONObject(payload);
         switch (operation) {
-            case "journalTag" -> {
+            case "journalTag", "knowledgeTag" -> {
+                String tagId = operation.equals("journalTag") ? UUID : ID;
                 boolean noId = input.isNull("id") || "".equals(input.opt("id"));
                 boolean deleted = input.optBoolean("deleted");
                 String action = input.has("action") ? input.optString("action") :
@@ -24,12 +25,12 @@ final class BridgeContract {
                         input.put("id", JSONObject.NULL);
                     }
                     case "update", "delete" -> {
-                        token(input, "id", UUID, false);
-                        check(action.equals("delete") == deleted, "手记标签操作无效");
+                        token(input, "id", tagId, false);
+                        check(action.equals("delete") == deleted, "标签操作无效");
                     }
-                    default -> throw new Library.UserError("手记标签操作无效");
+                    default -> throw new Library.UserError("标签操作无效");
                 }
-                if (input.has("parentId")) token(input, "parentId", UUID, true);
+                if (input.has("parentId")) token(input, "parentId", tagId, true);
                 if (input.has("name")) string(input, "name");
             }
             case "journalGet", "journalReview", "journalBegin" -> token(input, "id", UUID, false);
@@ -47,21 +48,43 @@ final class BridgeContract {
                 string(input, "title");
             }
             case "journalUpload", "outboxUpload", "upload" -> {
-                token(input, "id", operation.equals("upload") ? ID : UUID, false);
+                token(input, "id", operation.equals("journalUpload") ? UUID : ID, false);
                 string(input, "mime");
                 string(input, "data");
             }
             case "journalDiscard", "outboxDiscard", "discard" -> {
-                token(input, "id", operation.equals("discard") ? ID : UUID, false);
+                token(input, "id", operation.equals("journalDiscard") ? UUID : ID, false);
                 token(input, "name", Library.IMAGE_NAME, false);
             }
-            case "outboxBegin", "outboxDelete" -> token(input, "id", UUID, false);
+            case "outboxBegin", "outboxReview" -> token(input, "id", ID, false);
+            case "outboxDelete", "outboxUpdate" -> {
+                token(input, "id", ID, false);
+                token(input, "revision", REVISION + "|" + UUID, false);
+                if (operation.equals("outboxUpdate")) {
+                    document(input);
+                    token(input, "metadataVersion", REVISION, false);
+                    check(input.opt("changes") instanceof JSONArray, "缺少修改字段");
+                    if (input.has("confirmedRevision")) {
+                        token(input, "confirmedRevision", REVISION, false);
+                        token(input, "confirmedMetadata", REVISION, false);
+                    }
+                } else if (input.getString("revision").matches(REVISION)) {
+                    token(input, "metadataVersion", REVISION, false);
+                    token(input, "impact", REVISION, false);
+                }
+            }
             case "outboxSave", "save" -> {
                 token(input, "id", operation.equals("save") ? ID : UUID, false);
                 if (operation.equals("save")) token(input, "revision", REVISION, true);
                 document(input);
             }
-            case "get", "workNote", "delete" -> token(input, "id", ID, false);
+            case "delete" -> {
+                token(input, "id", ID, false);
+                token(input, "revision", REVISION, false);
+                token(input, "metadataVersion", REVISION, false);
+                token(input, "impact", REVISION, false);
+            }
+            case "get", "workNote" -> token(input, "id", ID, false);
             case "syncNext", "importNext" -> string(input, "after");
             default -> { }
         }

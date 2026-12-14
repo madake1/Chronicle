@@ -18,7 +18,7 @@ import { startSync } from './server.mjs';
 import { digest } from './snapshot.mjs';
 
 const [address, prefixArg, mode] = process.argv.slice(2);
-assert(mode === undefined || ['--alpha4', '--journal'].includes(mode));
+assert(mode === undefined || ['--alpha4', '--journal', '--knowledge'].includes(mode));
 const prefix = Number(prefixArg);
 assert(isIPv4(address) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address));
 assert(Number.isInteger(prefix) && prefix >= 16 && prefix <= 30, 'Pass the physical LAN IPv4 and prefix');
@@ -122,7 +122,69 @@ try {
     const result = JSON.parse(stdout.split(/\r?\n/).find(line => line.startsWith('{')));
     return result;
   }
-  if (mode === '--journal') {
+  if (mode === '--knowledge') {
+    await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
+      '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
+    await instrument('space-sync');
+    const step = (name, extras = []) => instrument('knowledge-' + name, ['-e', 'knowledgeId', ids.note, ...extras]);
+    const state = () => store.syncKnowledgeState(ids.note);
+    const baseline = state();
+    assert.equal((await step('web-edit')).queued, 2);
+    fault = 'snapshot';
+    assert.equal((await step('fail')).status, 'uploaded');
+    fault = undefined;
+    assert.equal((await step('sync')).queued, 0);
+    assert.equal(state().title, 'Phone edit');
+    assert.deepEqual(state().links, baseline.links);
+    assert.deepEqual(state().annotations, baseline.annotations);
+    assert.deepEqual(state().references, baseline.references);
+    assert.match(JSON.stringify(store.readStructuredDocument(owner)), /Phone addition/);
+    assert.equal(desktop.prepare('SELECT count(*) AS n FROM document_images WHERE document_id=?').get(owner).n, 2);
+    const { id: tag } = desktop.prepare("SELECT id FROM tags WHERE name='QA knowledge'").get();
+    assert.ok(state().tagIds.includes(tag));
+    assert.equal((await step('tags', ['-e', 'tag', tag, '-e', 'parent', ids.child])).queued, 2);
+    assert.equal((await step('sync')).queued, 0);
+    assert.deepEqual(state().tagIds, [ids.child]);
+    assert.equal(desktop.prepare('SELECT id FROM tags WHERE id=?').get(tag), undefined);
+
+    assert.equal((await step('web-title')).status, 'draft');
+    desktop.prepare("UPDATE knowledge SET metadata=json_set(metadata,'$.title','Desktop edit') WHERE id=?").run(ids.note);
+    assert.equal((await step('sync')).receipt.code, 'knowledge-version-conflict');
+    const unchanged = store.readStructuredDocument(owner);
+    assert.equal((await step('web-confirm')).status, 'draft');
+    fault = 'receipt';
+    assert.equal((await step('fail')).status, 'unknown');
+    fault = undefined;
+    assert.equal((await step('sync')).queued, 0);
+    assert.equal(state().title, 'Title only');
+    assert.deepEqual(store.readStructuredDocument(owner), unchanged);
+
+    const draftId = randomUUID();
+    assert.equal((await instrument('outbox-save', ['-e', 'knowledgeId', draftId, '-e', 'tag', ids.child])).status, 'draft');
+    const beforeRemoval = state();
+    assert.equal((await step('web-order')).queued, 2);
+    assert.equal((await step('sync')).queued, 0);
+    const created = store.syncKnowledgeState(draftId);
+    assert.equal(created.title, 'Retitled draft');
+    assert.deepEqual(created.tagIds, state().tagIds);
+    assert.equal(state().tagIds.length, 1);
+    assert.notEqual(state().tagIds[0], ids.child);
+    assert.equal(state().title, beforeRemoval.title);
+    assert.equal(state().revision, beforeRemoval.revision);
+    assert.equal(desktop.prepare('SELECT id FROM tags WHERE id=?').get(ids.child), undefined);
+
+    assert.equal((await step('web-delete')).status, 'draft');
+    desktop.prepare('UPDATE article_blocks SET id=? WHERE knowledge_id=?').run(randomUUID(), ids.note);
+    assert.equal((await step('sync')).receipt.code, 'knowledge-version-conflict');
+    assert.equal((await step('web-delete')).queued, 0);
+    assert.equal((await step('web-delete')).status, 'draft');
+    assert.equal((await step('sync')).queued, 0);
+    assert.equal((await step('sync')).queued, 0);
+    assert.equal(state(), null);
+    assert.equal(desktop.prepare('SELECT knowledge_id FROM article_blocks WHERE original_knowledge_id=?').get(ids.note).knowledge_id, null);
+    validatePersonalLibrary(desktop);
+    console.log('Android knowledge QA passed: WebView, tags, attachments, conflict review, retries, stale delete and placeholder');
+  } else if (mode === '--journal') {
     assert.match((await usb('shell', 'am', 'instrument', '-w', packageName + '/com.chronicle.knowledge.LibraryCheck')).stdout,
       /Chronicle native SQLite checks passed/);
     assert.match((await usb('shell', 'am', 'instrument', '-w', '-e', 'webCase', 'journal',

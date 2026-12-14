@@ -189,12 +189,7 @@ final class Library extends SQLiteOpenHelper {
                 notes.put(note.put("id", cursor.getString(0)).put("text", plain.toString().trim()));
             }
         }
-        JSONArray tags = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT id, parent_id, name FROM tags ORDER BY name, id", null)) {
-            while (cursor.moveToNext()) tags.put(new JSONObject().put("id", cursor.getString(0))
-                    .put("parentId", cursor.isNull(1) ? JSONObject.NULL : cursor.getString(1))
-                    .put("name", cursor.getString(2)));
-        }
+        JSONArray tags = knowledgeTags();
         Map<String, JSONArray> selections = new LinkedHashMap<>();
         try (Cursor cursor = db.rawQuery("SELECT knowledge_id, tag_id FROM knowledge_tags ORDER BY position", null)) {
             while (cursor.moveToNext()) selections.computeIfAbsent(cursor.getString(0), ignored -> new JSONArray()).put(cursor.getString(1));
@@ -203,6 +198,22 @@ final class Library extends SQLiteOpenHelper {
             JSONObject note = notes.getJSONObject(index);
             note.put("tagIds", selections.getOrDefault(note.getString("id"), new JSONArray()));
         }
+        return catalog(notes, tags);
+    }
+
+    JSONArray knowledgeTags() throws Exception {
+        SQLiteDatabase db = getReadableDatabase();
+        JSONArray tags = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT id, parent_id, name FROM tags ORDER BY name, id", null)) {
+            while (cursor.moveToNext()) tags.put(new JSONObject().put("id", cursor.getString(0))
+                    .put("parentId", cursor.isNull(1) ? JSONObject.NULL : cursor.getString(1))
+                    .put("name", cursor.getString(2)));
+        }
+        return tags;
+    }
+
+    private JSONObject catalog(JSONArray notes, JSONArray tags) throws Exception {
+        SQLiteDatabase db = getReadableDatabase();
         JSONArray relations = new JSONArray();
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
@@ -310,6 +321,21 @@ final class Library extends SQLiteOpenHelper {
         return date;
     }
 
+    static boolean writesKnowledgeBody(JSONObject input) throws Exception {
+        if (input.isNull("revision") || !input.has("changes")) return true;
+        JSONArray changes = input.getJSONArray("changes");
+        for (int i = 0; i < changes.length(); i++) if ("document".equals(changes.getString(i))) return true;
+        return false;
+    }
+
+    static void requireKnowledgeBody(JSONObject body, boolean hasImage) throws Exception {
+        if (hasImage) return;
+        StringBuilder plain = new StringBuilder();
+        text(body, plain);
+        require(plain.codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c) && c != 0xfeff),
+                "请填写知识正文");
+    }
+
     JSONObject save(JSONObject input) throws Exception { return save(input, false); }
 
     JSONObject save(JSONObject input, boolean journal) throws Exception {
@@ -323,6 +349,8 @@ final class Library extends SQLiteOpenHelper {
                 "doc".equals(body.optString("type")), "正文或标题无效");
         Map<String, String> images = new LinkedHashMap<>();
         attachments(body, images, 0);
+        boolean writeBody = !journal && writesKnowledgeBody(input);
+        if (writeBody) requireKnowledgeBody(body, !images.isEmpty());
         JSONArray inputTags = input.getJSONArray("tagIds");
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         for (int index = 0; index < inputTags.length(); index++) tags.add(inputTags.getString(index));
@@ -359,11 +387,11 @@ final class Library extends SQLiteOpenHelper {
             metadata.put("updatedAt", now).put("title", title);
             byte[] revision = new byte[32];
             RANDOM.nextBytes(revision);
-            String current = hex(revision);
+            String current = writeBody ? hex(revision) : expected;
             db.execSQL("INSERT INTO knowledge VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET metadata = excluded.metadata",
                     new Object[]{id, metadata.toString()});
             db.execSQL("INSERT OR IGNORE INTO relation_targets (id, knowledge_id) VALUES (?, ?)", new Object[]{key, id});
-            db.execSQL("INSERT INTO documents (id, knowledge_id, body, revision, format_version) VALUES (?, ?, ?, ?, ?) " +
+            if (writeBody) db.execSQL("INSERT INTO documents (id, knowledge_id, body, revision, format_version) VALUES (?, ?, ?, ?, ?) " +
                     "ON CONFLICT(id) DO UPDATE SET body = excluded.body, revision = excluded.revision, format_version = excluded.format_version",
                     new Object[]{key, id, encoded, current, FORMAT});
             db.execSQL("DELETE FROM knowledge_tags WHERE knowledge_id = ?", new Object[]{id});
@@ -372,6 +400,7 @@ final class Library extends SQLiteOpenHelper {
                 require(scalar(db, "SELECT id FROM tags WHERE id = ?", tag) != null, "标签已不存在");
                 db.execSQL("INSERT INTO knowledge_tags VALUES (?, ?, ?)", new Object[]{id, tag, position++});
             }
+            if (!writeBody) return new JSONObject().put("revision", current);
             db.execSQL("DELETE FROM document_images WHERE document_id = ?", new Object[]{key});
             for (Map.Entry<String, String> image : images.entrySet()) {
                 db.execSQL("INSERT INTO document_images VALUES (?, ?, ?)", new Object[]{key, image.getKey(), image.getValue()});
@@ -386,6 +415,9 @@ final class Library extends SQLiteOpenHelper {
         String key = owner(id);
         return transaction(db -> {
             checkRevision(db, key, input.getString("revision"));
+            JSONObject current = KnowledgeBridge.snapshot(this, id);
+            require(current.getString("metadataVersion").equals(input.getString("metadataVersion")) &&
+                    current.getString("impact").equals(input.getString("impact")), "知识或引用已变更，请重新确认删除");
             db.execSQL("DELETE FROM knowledge WHERE id = ?", new Object[]{id});
             db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
             return new JSONObject();

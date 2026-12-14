@@ -1,5 +1,6 @@
 import { Editor } from '@tiptap/core';
-import { documentExtensions } from '../personal-document-schema.mjs';
+import { documentExtensions, renderPersonalDocument } from '../personal-document-schema.mjs';
+import { documentMarkdownExport, fencedCode, markdownDocument } from '../personal-document.mjs';
 
 const actions = [
   ['粗体', 'toggleBold'], ['斜体', 'toggleItalic'], ['下划线', 'toggleUnderline'], ['删除线', 'toggleStrike'],
@@ -14,14 +15,27 @@ const empty = { type: 'doc', content: [{ type: 'paragraph' }] };
 const attachmentName = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
 const copyType = 'application/x-chronicle-image+json';
 
-export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, markdownImport = true, onUpdate = () => {}, onError }) {
+export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, markdownImport = true, markdownSource = false, onUpdate = () => {}, onError }) {
   const toolbar = document.createElement('div');
   toolbar.className = 'rich-toolbar';
   toolbar.setAttribute('role', 'group');
   toolbar.setAttribute('aria-label', '正文格式');
   const body = document.createElement('div');
   body.className = 'rich-body';
+  const source = document.createElement('textarea');
+  source.className = 'rich-source';
+  source.setAttribute('aria-label', 'Markdown 源码');
+  source.spellcheck = false;
+  source.hidden = true;
   host.replaceChildren(toolbar, body);
+  const controls = markdownSource ? document.createElement('div') : toolbar;
+  if (markdownSource) {
+    controls.className = 'rich-formatting';
+    toolbar.append(controls);
+    host.append(source);
+  }
+  let originalSource = '';
+  let sourceButton;
 
   function resolveImages(value, forEditor) {
     const doc = structuredClone(value ?? empty);
@@ -106,7 +120,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   function group() {
     const node = document.createElement('div');
     node.className = 'rich-group';
-    toolbar.append(node);
+    controls.append(node);
     return node;
   }
   function menu(label, parent) {
@@ -155,7 +169,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   markdownFile.type = 'file';
   markdownFile.accept = '.md,.markdown,text/markdown,text/plain';
   markdownFile.hidden = true;
-  toolbar.append(markdownFile);
+  controls.append(markdownFile);
   markdownFile.onchange = async () => {
     const file = markdownFile.files[0];
     markdownFile.value = '';
@@ -179,7 +193,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   const history = group();
   const insertMore = menu('插入', insertion);
   const color = menu('颜色', formatting);
-  const more = menu('更多', toolbar);
+  const more = menu('更多', controls);
   more.parentElement.classList.add('rich-overflow');
   const narrow = matchMedia('(max-width: 600px)');
   const adaptive = [];
@@ -193,6 +207,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   const styleLabel = style.parentElement.querySelector('summary');
   const primary = { 粗体: 'B', 斜体: 'I', 下划线: 'U' };
   for (const [label, command, options] of actions) {
+    if (markdownSource && command === 'toggleCodeBlock') continue;
     let parent = insertMore;
     if (Object.hasOwn(primary, label)) parent = formatting;
     else if (['项目列表', '编号列表'].includes(label)) parent = lists;
@@ -255,6 +270,90 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
     }
     editor.chain().focus().updateAttributes('image', { width, height: null }).run();
   }, imageTools);
+
+  function toggleCodeBlock() {
+    if (!source.hidden) {
+      const { value, selectionStart, selectionEnd } = source;
+      const start = value.slice(0, selectionStart).lastIndexOf('\n') + 1;
+      const next = value.indexOf('\n', selectionEnd > selectionStart && value[selectionEnd - 1] === '\n' ? selectionEnd - 1 : selectionEnd);
+      const end = next < 0 ? source.value.length : next;
+      const code = source.value.slice(start, end);
+      source.setRangeText((start ? '\n' : '') + fencedCode(code) + (next < 0 ? '' : '\n'), start, end, 'end');
+      source.focus();
+      return;
+    }
+    const { selection, schema, doc } = editor.state;
+    if (selection.empty || editor.isActive('codeBlock')) {
+      editor.chain().focus().toggleCodeBlock().run();
+      return;
+    }
+    const { $from, $to } = selection;
+    let textOnly = $from.depth === 1 && $to.depth === 1 &&
+      $from.parent.isTextblock && $to.parent.isTextblock;
+    doc.nodesBetween(selection.from, selection.to, node => {
+      if (!node.isInline && !node.isTextblock) textOnly = false;
+      if (node.isAtom && !node.isText && !['softBreak', 'hardBreak'].includes(node.type.name)) textOnly = false;
+    });
+    if (!textOnly) throw new Error('请只选中要转换的文本');
+    const code = doc.textBetween(selection.from, selection.to, '\n', '\n');
+    const block = schema.nodes.codeBlock.create(null, code ? schema.text(code) : null);
+    const transaction = editor.state.tr.replaceSelectionWith(block, false);
+    if (!transaction.docChanged) throw new Error('无法在当前选区插入代码块');
+    editor.view.dispatch(transaction.scrollIntoView());
+    editor.commands.focus();
+  }
+
+  function sourceChanged() {
+    return !source.hidden && source.value !== originalSource;
+  }
+
+  function showSource(show) {
+    body.hidden = controls.hidden = show;
+    source.hidden = !show;
+    sourceButton?.setAttribute('aria-pressed', String(show));
+  }
+
+  function documentForSave() {
+    const document = resolveImages(editor.getJSON(), false);
+    if (!sourceChanged()) return document;
+    const attachments = new Map();
+    editor.state.doc.descendants(node => {
+      if (node.type.name === 'image' && node.attrs.attachmentId) attachments.set(node.attrs.name, node.attrs.attachmentId);
+    });
+    const parse = value => markdownDocument(value, name => attachments.get(name));
+    const updated = parse(source.value);
+    const render = value => renderPersonalDocument(value, name => name)
+      .replace(/\n*(?=<\/code><\/pre>)/g, '');
+    if (render(document) !== render(parse(originalSource)) &&
+        !confirm('应用 Markdown 修改可能移除颜色、图片尺寸或其他无法往返转换的格式。继续应用吗？')) {
+      throw new DOMException('已保留 Markdown 草稿', 'AbortError');
+    }
+    return updated;
+  }
+
+  if (markdownSource) {
+    const mode = document.createElement('div');
+    mode.className = 'rich-group';
+    const report = action => () => {
+      try { action(); } catch (error) { if (error.name !== 'AbortError') onError(error); }
+    };
+    const code = button('代码块', report(toggleCodeBlock), mode);
+    sourceButton = button('Markdown 源码', report(() => {
+      if (pending) throw new Error('请等待图片上传或 Markdown 导入完成');
+      if (source.hidden) {
+        source.value = originalSource = documentMarkdownExport(resolveImages(editor.getJSON(), false));
+        showSource(true);
+        source.focus();
+      } else {
+        if (sourceChanged()) editor.commands.setContent(resolveImages(documentForSave(), true));
+        showSource(false);
+        editor.commands.focus();
+      }
+    }), mode);
+    code.title = '代码块（可选中多行文本后转换）';
+    toolbar.append(mode);
+    showSource(false);
+  }
   function updateTools() {
     const level = editor.getAttributes('heading').level;
     styleLabel.textContent = levels[level - 1] ?? '正文';
@@ -275,7 +374,7 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
     drafts.clear();
   }
   async function insertFiles(files, position = editor.state.selection.from) {
-    if (!editor.isEditable || !files.length) return;
+    if (!editor.isEditable || !source.hidden || !files.length) return;
     const active = generation;
     pending++;
     const nodes = [];
@@ -306,10 +405,17 @@ export function createRichEditor(host, { assetsUrl, upload, discard, pickImage, 
   }
 
   return {
-    setDocument(value) { generation++; releaseDrafts(); editor.commands.setContent(resolveImages(value, true), { emitUpdate: false }); },
+    setDocument(value) {
+      generation++;
+      releaseDrafts();
+      if (markdownSource) showSource(false);
+      editor.commands.setContent(resolveImages(value, true), { emitUpdate: false });
+    },
     getDocument() { return resolveImages(editor.getJSON(), false); },
-    setEditable(editable) { editor.setEditable(editable, false); toolbar.inert = !editable; },
-    focus() { editor.commands.focus(); },
+    documentForSave,
+    sourceChanged,
+    setEditable(editable) { editor.setEditable(editable, false); toolbar.inert = !editable; source.readOnly = !editable; },
+    focus() { if (source.hidden) editor.commands.focus(); else source.focus(); },
     pending: () => pending > 0,
     insertFiles,
     destroy() { narrow.removeEventListener('change', resizeToolbar); generation++; releaseDrafts(); editor.destroy(); },

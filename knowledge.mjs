@@ -16,8 +16,9 @@ const idPattern = /^[a-zA-Z0-9_-]{1,100}$/;
 const key = ({ type, id }) => `${type}:${id}`;
 const fail = (status, message) => { throw new NoteError(status, message); };
 const find = (items, id) => items.find(item => item.id === id) ?? fail(404, '找不到该条目');
-const metadataVersion = (note, links) => createHash('sha256')
-  .update(JSON.stringify([note.title, note.tagIds, links.map(key).sort(), ...(note.annotations ? [note.annotations] : [])])).digest('hex');
+const metadataVersion = (note, links) => knowledgeMetadataVersion(note, links.map(key));
+export const knowledgeMetadataVersion = (note, keys) => createHash('sha256')
+  .update(JSON.stringify([note.title, note.tagIds, keys.sort(), ...(note.annotations ? [note.annotations] : [])])).digest('hex');
 
 function descendants(tags, id) {
   const result = new Set([id]);

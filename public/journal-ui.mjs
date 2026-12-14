@@ -1,4 +1,4 @@
-import { createTagManager } from './tag-manager.mjs';
+import { createTagManager, tagPath, tagsWithPaths } from './tag-manager.mjs';
 
 const tagDialog = `  <dialog id="tag-dialog" aria-labelledby="tag-heading" data-pane="tree">
     <div class="dialog-head">
@@ -106,7 +106,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       <div class="journal-editor"></div>
       ${mobile ? '<label>随记日期 <input type="date" required></label>' : ''}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
-      <details><summary>标签</summary><div class="journal-tag-choices"></div></details>
+      ${mobile ? '<dialog class="draft-tags" aria-label="选择标签"><div class="journal-tag-choices draft-tag-list"></div></dialog>'
+        : '<details><summary>标签</summary><div class="journal-tag-choices"></div></details>'}
     </form>
     <button type="button" data-action="clear-tags" hidden>清除被拒绝的标签操作</button>
     <p class="journal-status" role="status"></p>${tagDialog}`;
@@ -149,24 +150,9 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     try { await action(); } catch (error) { status.textContent = error.message; }
     finally { busy = false; }
   };
-  const tagPath = (row, index) => {
-    const names = [row.name];
-    for (let tag = index.get(row.parentId); tag; tag = index.get(tag.parentId)) names.unshift(tag.name);
-    return { path: names.join(' / '), depth: names.length - 1 };
-  };
-  const withPaths = rows => {
-    const index = new Map(rows.map(row => [row.id, row]));
-    const descendants = new Map(rows.map(row => [row.id, new Set()]));
-    for (const note of notes) for (const id of note.tagIds) {
-      for (let tag = index.get(id); tag; tag = index.get(tag.parentId)) descendants.get(tag.id).add(note.id);
-    }
-    return rows.map(row => {
-      const { path, depth } = tagPath(row, index);
-      return { ...row, path, depth, count: descendants.get(row.id).size,
-        directCount: notes.filter(note => note.tagIds.includes(row.id)).length };
-    }).sort((a, b) => a.path.localeCompare(b.path, 'zh-CN') || a.id.localeCompare(b.id));
-  };
-  const manager = createTagManager(find('#tag-dialog'), {
+  const dialog = find('#tag-dialog');
+  if (mobile) document.body.append(dialog);
+  const manager = createTagManager(dialog, {
     paths: () => tags, itemLabel: '随记',
     async changeTag(id, method, payload) {
       const result = await api.tag(id, method, payload);
@@ -175,6 +161,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       return result;
     },
   });
+
+  mobile?.bindTagManager?.(manager);
 
   function draw() {
     if (mobile) {
@@ -211,7 +199,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   async function refresh() {
     const state = await api.list();
     notes = state.notes;
-    tags = withPaths(state.tags);
+    tags = tagsWithPaths(state.tags, notes);
     available = !state.upgradeRequired;
     if (mobile) {
       control('filter').disabled = !available;
@@ -376,8 +364,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       await read(current.id);
     } finally { editor?.setEditable(true); }
   });
-  return { refresh, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(), cancel, submit: () => draft.requestSubmit(), editing: () => Boolean(editor), back() {
-    const dialog = find('#tag-dialog');
+  return { refresh, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(),
+    cancel, submit: () => draft.requestSubmit(), editing: () => Boolean(editor), back() {
     if (dialog.open) {
       dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
       return true;

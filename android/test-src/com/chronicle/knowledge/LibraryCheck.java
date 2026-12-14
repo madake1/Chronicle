@@ -63,6 +63,7 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
+        if (operation.startsWith("knowledge-")) return verifyKnowledge(context, operation);
         if (operation.startsWith("journal-")) return verifyJournal(context, operation);
         if (operation.startsWith("outbox-")) return verifyOutbox(context, operation);
         if (operation.startsWith("space-")) return verifySpace(context, directory, operation);
@@ -154,6 +155,54 @@ public final class LibraryCheck extends Instrumentation {
                 if (!operation.equals("connection-loss")) throw error;
                 return deviceContents(old, sync.status().put("case", operation).put("rejected", true));
             }
+        }
+    }
+
+    private JSONObject verifyKnowledge(Context context, String operation) throws Exception {
+        check(isIsolatedQa(context), "isolated QA package required");
+        String id = arguments.getString("knowledgeId");
+        if (operation.startsWith("knowledge-web-")) {
+            new JournalWebCheck(this).run(arguments.getString("lab"), null, operation);
+        }
+        LanSync sync = new LanSync(context);
+        String key = sync.libraryId();
+        try (Outbox outbox = new Outbox(context); Library old = sync.openActive()) {
+            if (operation.equals("knowledge-sync") || operation.equals("knowledge-fail")) {
+                try (LanSync.Pending pending = sync.prepare(old, outbox, ignored -> {})) {
+                    check(!operation.equals("knowledge-fail"), "expected injected transfer failure");
+                    if (pending != null) {
+                        try (Library next = sync.commit(old, pending)) {
+                            sync.reconcileOutbox(next, outbox, true);
+                        }
+                    } else sync.reconcileOutbox(old, outbox, true);
+                } catch (IOException | Library.UserError e) {
+                    if (!operation.equals("knowledge-fail")) throw e;
+                    sync.reconcileOutbox(old, outbox);
+                }
+            }
+            if (operation.equals("knowledge-tags")) {
+                JSONObject empty = KnowledgeBridge.snapshot(old, id).put("changes", new JSONArray().put("document"))
+                        .put("document", new JSONObject().put("type", "doc"));
+                outbox.beginEdit(key, id);
+                try {
+                    outbox.saveKnowledge(key, empty, old, false);
+                    throw new AssertionError("blank knowledge body accepted");
+                } catch (Library.UserError expected) {
+                    check(expected.getMessage().contains("请填写知识正文") && outbox.find(key, id) == null, "blank edit left a draft");
+                } finally { outbox.stopEdit(); }
+                String tag = arguments.getString("tag"), parent = arguments.getString("parent");
+                for (boolean deleting : new boolean[]{false, true}) {
+                    JSONObject listing = Outbox.projectTags(old.list(), outbox.items(key), "knowledge-tag:");
+                    outbox.queueTag(key, new JSONObject().put("id", tag).put("parentId", parent)
+                            .put("name", "Moved").put("deleted", deleting),
+                            listing.getJSONArray("tags"), listing.getJSONArray("notes"), null);
+                }
+            }
+            Outbox.Item item = outbox.find(key, id);
+            JSONObject result = new JSONObject().put("status", item == null ? "cleared" : item.status())
+                    .put("queued", outbox.items(key).size());
+            if (item != null && item.receipt() != null) result.put("receipt", new JSONObject(item.receipt()));
+            return result;
         }
     }
 
@@ -298,11 +347,11 @@ public final class LibraryCheck extends Instrumentation {
                         .put(new JSONObject().put("type", "paragraph").put("content", body)));
                 JSONObject draft = new JSONObject().put("id", id).put("title", "Synthetic outbox")
                         .put("tagIds", tag == null ? new JSONArray() : new JSONArray().put(tag)).put("document", document);
-                outbox.save(library, draft);
+                outbox.save(library, draft, old);
                 if (operation.equals("outbox-delete-test")) {
                     String first = outbox.find(library, id).op();
                     outbox.beginEdit(library, id);
-                    outbox.save(library, draft.put("title", "Synthetic revised outbox"));
+                    outbox.save(library, draft.put("title", "Synthetic revised outbox"), old);
                     check(!first.equals(outbox.find(library, id).op()), "local revision not saved");
                     outbox.delete(library, id);
                     check(outbox.find(library, id) == null, "local delete did not clear draft");
@@ -639,7 +688,7 @@ public final class LibraryCheck extends Instrumentation {
         try (Library reopened = Library.open(context, database)) {
             check(reopened.get(id).getString("revision").equals(revision), "reopen preserves revision");
             check(reopened.image(id, name) != null, "reopen preserves image");
-            reopened.wipe(new JSONObject().put("id", id).put("revision", revision));
+            reopened.wipe(KnowledgeBridge.snapshot(reopened, id).put("revision", revision));
             check(reopened.list().getJSONArray("notes").length() == 0, "note deleted");
             check(reopened.image(id, name) == null, "attachment authorization removed");
             Journal journal = new Journal(reopened);

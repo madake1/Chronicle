@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { generateSnapshot } from '../android/synthetic-snapshot.mjs';
-import { createKnowledgeService } from '../knowledge.mjs';
+import { createKnowledgeService, knowledgeMetadataVersion } from '../knowledge.mjs';
 import { enableSyncAuthority, openLibrary, openLibrarySnapshot, syncAuthority } from '../personal-library.mjs';
 import { restorePersonalBackup, savePersonalBackup, validatePersonalLibrary } from '../personal-maintenance.mjs';
 import { personalStore } from '../personal-store.mjs';
@@ -203,6 +203,91 @@ test('desktop stale-state write serializes with phone commit, loss and replay pr
     assert.equal(db.prepare('SELECT count(*) AS n FROM knowledge').get().n, 1);
   } finally {
     releaseDesktop.resolve();
+    await operations?.close();
+    db?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('paired knowledge edits check both versions at commit, preserve unrelated fields and validate tag impact', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'chronicle-knowledge-'));
+  const file = join(root, 'library.sqlite');
+  const library = randomUUID();
+  let db, operations;
+  try {
+    const { note, child } = await generateSnapshot(file, { extensions: false });
+    db = await openLibrary(file, { mode: 'formal' });
+    await enableSyncAuthority(db, { library, backupPath: join(root, 'backup.sqlite'), validate: validatePersonalLibrary });
+    const store = personalStore(db);
+    operations = await createOperations({ db, store, queueWrite: createWriteQueue().enqueue });
+    const submit = async (payload, intervene = () => {}) => {
+      const packed = envelope({ version: 2, libraryId: library, images: [], ...payload });
+      const send = async (path, body) => {
+        const [status, result] = await operations.route({ method: 'POST', url: '/v2/create-operations/' + path },
+          'phone', library, () => true, () => body);
+        assert.equal(status, 200);
+        return result;
+      };
+      const prepared = await send('prepare', packed);
+      if (prepared.receipt) return prepared.receipt;
+      intervene();
+      const { receipt } = await send(payload.opId + '/commit', { ...packed, session: prepared.session });
+      assert.deepEqual((await send('prepare', packed)).receipt, receipt);
+      return receipt;
+    };
+    const state = () => store.syncKnowledgeState(note);
+    const expected = () => ({
+      knowledgeId: note, opId: randomUUID(), revision: state().revision,
+      metadataVersion: knowledgeMetadataVersion(state(), state().links),
+    });
+    const baseline = state();
+    const change = () => ({ ...expected(), kind: 'knowledge-update', title: 'Unedited title', tagIds: [],
+      changes: ['document'], document: document('Phone body') });
+    const blank = { type: 'doc', content: [{ type: 'paragraph' }] };
+    assert.equal((await submit({ ...change(), document: blank })).code, 'invalid-note');
+    assert.equal((await submit({ ...change(), document: document('　 ') })).code, 'invalid-note');
+    assert.equal(state().revision, baseline.revision);
+    // Historical empty knowledge can still be repaired without rewriting the body.
+    const legacy = randomUUID();
+    store.writeKnowledge({ ...store.readKnowledge(), notes: [...store.readKnowledge().notes,
+      { id: legacy, title: '', tagIds: [], createdAt: new Date().toISOString() }] },
+    { id: legacy, source: blank, revision: 'b'.repeat(64) });
+    const emptyNote = store.syncKnowledgeState(legacy);
+    assert.equal((await submit({ ...change(), knowledgeId: legacy, revision: emptyNote.revision,
+      metadataVersion: knowledgeMetadataVersion(emptyNote, []), document: blank,
+      changes: ['title'], title: 'Repaired' })).status, 'committed');
+    assert.equal(store.syncKnowledgeState(legacy).title, 'Repaired');
+    assert.equal(store.syncKnowledgeState(legacy).revision, emptyNote.revision);
+    const old = change();
+    assert.equal((await submit(old, () => {
+      db.prepare("UPDATE knowledge SET metadata=json_set(metadata,'$.title','Concurrent') WHERE id=?").run(note);
+    })).code, 'knowledge-version-conflict');
+    assert.equal(state().revision, baseline.revision);
+    assert.equal((await submit(change())).status, 'committed');
+    assert.equal(state().title, 'Concurrent');
+    for (const key of ['annotations', 'links', 'references', 'tagIds']) assert.deepEqual(state()[key], baseline[key]);
+    const deletion = { ...expected(), kind: 'knowledge-delete', impact: digest(JSON.stringify(state().references)) };
+    assert.equal((await submit(change())).status, 'committed');
+    assert.equal((await submit(deletion)).code, 'knowledge-version-conflict');
+    const tags = store.readKnowledge().tags;
+    const leaf = tags.find(tag => tag.id === child), parent = tags.find(tag => tag.id === leaf.parentId);
+    const tagChange = (before, after, extra) => submit({ kind: 'knowledge-tag', opId: randomUUID(),
+      knowledgeId: before?.id ?? after.id, revision: null, before, after, ...extra });
+    for (const receipt of [
+      await tagChange(parent, { ...parent, parentId: child }),
+      await tagChange(null, { ...leaf, id: randomUUID() }),
+      await tagChange(leaf, null, { impact: digest(JSON.stringify([[], []])) }),
+      await tagChange({ ...leaf, name: 'Stale' }, { ...leaf, name: 'Changed' }),
+    ]) assert.equal(receipt.code, 'knowledge-tag-conflict');
+    assert.deepEqual(store.readKnowledge().tags, tags);
+    assert.equal((await tagChange(leaf, null, { impact: digest(JSON.stringify([[], [note]])) })).status, 'committed');
+    assert.deepEqual(state().tagIds, [parent.id]);
+    assert.equal((await submit({ ...expected(), kind: 'knowledge-delete',
+      impact: digest(JSON.stringify(state().references)) })).status, 'committed');
+    assert.equal(state(), null);
+    assert.equal(store.readTopics()[0].articles[0].blocks[0].deleted, true);
+    validatePersonalLibrary(db);
+  } finally {
     await operations?.close();
     db?.close();
     await rm(root, { recursive: true, force: true });

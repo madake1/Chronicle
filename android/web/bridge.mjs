@@ -4,8 +4,8 @@ export function call(operation, value = {}) {
   return response.value;
 }
 
-export function journalTagInput(id, method, input) {
+export function tagInput(id, method, input) {
   if (method === 'POST') return { ...input, action: 'create', id: null, deleted: false };
-  if (!id || !['PUT', 'DELETE'].includes(method)) throw new Error('手记标签操作无效');
+  if (!id || !['PUT', 'DELETE'].includes(method)) throw new Error('标签操作无效');
   return { ...input, action: method === 'DELETE' ? 'delete' : 'update', id, deleted: method === 'DELETE' };
 }

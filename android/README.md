@@ -1,6 +1,6 @@
 # Chronicle Android
 
-需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。同步副本中知识仅可新增及编辑、删除未提交的新稿。知识库使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
+需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。同步副本支持离线新增、修改和删除知识，在「知识库 → 筛选 → 管理标签」维护知识标签。知识库使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
 
 alpha.5 在底部导航增加「随记」。随记使用独立标签，支持补录日期、富文本和图片。独立本地库可创建、编辑和删除。使用桌面同步副本时，手机离线操作进入 Outbox，重连后通过现有同步按钮提交，并按编辑时的修订值检查冲突。首次同步仍拒绝覆盖非空本地库。 [升级与 LAN 维护](../docs/MAINTENANCE.md#随记与版本升级)
 
@@ -20,7 +20,7 @@ npm test
 
 ## 签名、版本和交付
 
-- 固定 applicationId `com.chronicle.knowledge`，当前源码版本 `10.0.0-alpha.5`，versionCode `1000022`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
+- 固定 applicationId `com.chronicle.knowledge`，当前源码版本 `10.0.0-alpha.5`，versionCode `1000023`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
 - 本首包使用专用 PKCS12 签名密钥。签名库保存在仓库外专用目录，口令使用 Windows 当前账号 DPAPI 封装。持续升级前由维护者备份签名库和可恢复口令到受控保管库。未来如上架应用商店，需要先确定继续使用兼容的应用签名证书或提供明确迁移方案。换签名会影响覆盖升级，保留 APK 和可读备份。
 - 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。alpha.3 候选先留在本地，公开发布另经授权。
 - `android/build.ps1` 从环境变量读取口令并传给签名工具。私钥、口令、SDK 本机配置、合成库与 APK 产物不提交到 Git。
@@ -55,4 +55,6 @@ adb shell am instrument -w com.chronicle.knowledge.test/com.chronicle.knowledge.
 
 ```powershell
 node sync/android-space-qa.mjs <IPv4> <前缀> --journal
+node sync/android-space-qa.mjs <IPv4> <前缀> --knowledge
+node sync/android-space-qa.mjs <IPv4> <前缀> --alpha4
 ```

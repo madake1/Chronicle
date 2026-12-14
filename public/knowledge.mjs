@@ -14,6 +14,10 @@ if (selectedTopic === 'unfiled') selectedTopic = '';
 if (!['filed', 'unfiled'].includes(collection)) collection = '';
 const types = { knowledge: '知识', work: '作品', 'work-note': '作品笔记' };
 const editorPage = $('knowledge-editor');
+const editorBar = editorPage.querySelector('.knowledge-editor-bar');
+new ResizeObserver(([entry]) => {
+  editorPage.style.setProperty('--knowledge-editor-bar-height', `${entry.borderBoxSize[0].blockSize}px`);
+}).observe(editorBar, { box: 'border-box' });
 editorPage.querySelector('.knowledge-editor-layout').append($('metadata-template').content);
 const libraryArea = topicsMode ? $('topics-area') : $('records-area');
 const pageHead = document.querySelector('.knowledge-page-head');
@@ -382,17 +386,21 @@ async function showNote(id, { external = false } = {}) {
     links.append(targets);
   }
   const names = note.tagIds.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean);
-  const heading = el('h2', note.title || '无标题知识');
-  heading.tabIndex = -1;
+  const heading = el('h2');
+  const titleToggle = button(note.title || '无标题知识', () => closeReader(true));
+  titleToggle.className = 'reader-title-toggle';
+  titleToggle.setAttribute('aria-controls', 'reader');
+  titleToggle.setAttribute('aria-expanded', 'true');
+  heading.append(titleToggle);
   const meta = el('div', null, 'entry-meta reader-meta');
   for (const name of names) meta.append(el('span', name, 'knowledge-tag'));
   meta.append(time);
   const header = el('header', null, 'reader-heading');
   const titleRow = el('div', null, 'reader-title-row');
-  titleRow.append(heading, actions);
-  header.append(titleRow, meta);
+  titleRow.append(heading, actions, close);
+  header.append(titleRow);
   const paper = el('div', null, 'reader-paper');
-  paper.append(header, close, article);
+  paper.append(header, meta, article);
   const references = el('footer', null, 'reader-references');
   references.append(topics);
   if (note.related.length) references.append(links);
@@ -400,7 +408,7 @@ async function showNote(id, { external = false } = {}) {
   reader.replaceChildren(paper);
   reader.hidden = false;
   placeReader();
-  if (moveFocus || (external && document.activeElement === document.body)) restoreReading(heading);
+  if (moveFocus || (external && document.activeElement === document.body)) restoreReading(titleToggle);
   void renderMembership();
 }
 async function preview(item) {

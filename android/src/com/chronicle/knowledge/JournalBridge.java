@@ -55,56 +55,7 @@ final class JournalBridge {
             notes.put(replacement == null ? row : replacement);
         }
         for (JSONObject row : pending.values()) notes.put(row);
-        var tags = new java.util.LinkedHashMap<String, JSONObject>();
-        var originalTags = listing.getJSONArray("tags");
-        for (int i = 0; i < originalTags.length(); i++) {
-            JSONObject tag = originalTags.getJSONObject(i);
-            tags.put(tag.getString("id"), tag);
-        }
-        int pendingTags = 0, rejectedTags = 0;
-        for (Outbox.Item item : outbox.items(lanSync.libraryId())) {
-            if (!item.id().startsWith("journal-tag:")) continue;
-            pendingTags++;
-            if (item.status().equals("rejected")) {
-                rejectedTags++;
-                continue;
-            }
-            Outbox.Operation operation = Outbox.Operation.decode(item);
-            JSONObject op = operation.fields();
-            String id = operation.entityId();
-            JSONObject after = op.optJSONObject("after");
-            if (after != null) {
-                String parent = Journal.nullable(after, "parentId");
-                // A newer replica may have moved the parent or removed it while this operation is pending.
-                var seen = new java.util.HashSet<String>();
-                seen.add(id);
-                for (String ancestor = parent; ancestor != null;) {
-                    JSONObject tag = tags.get(ancestor);
-                    if (tag == null || !seen.add(ancestor)) { parent = null; break; }
-                    ancestor = Journal.nullable(tag, "parentId");
-                }
-                after.put("parentId", parent == null ? JSONObject.NULL : parent);
-                tags.put(id, after);
-                continue;
-            }
-            JSONObject before = tags.remove(id);
-            if (before == null) continue;
-            Object parent = before.get("parentId");
-            for (JSONObject tag : tags.values()) if (id.equals(tag.optString("parentId"))) tag.put("parentId", parent);
-            for (int i = 0; i < notes.length(); i++) {
-                JSONObject note = notes.getJSONObject(i);
-                var values = note.getJSONArray("tagIds");
-                var ids = new java.util.LinkedHashSet<String>();
-                for (int j = 0; j < values.length(); j++) {
-                    String value = values.getString(j);
-                    if (!id.equals(value)) ids.add(value);
-                    else if (parent instanceof String tagId) ids.add(tagId);
-                }
-                note.put("tagIds", new org.json.JSONArray(ids));
-            }
-        }
-        return listing.put("notes", notes).put("tags", new org.json.JSONArray(tags.values()))
-                .put("pendingTags", pendingTags).put("rejectedTags", rejectedTags);
+        return Outbox.projectTags(listing.put("notes", notes), outbox.items(lanSync.libraryId()), "journal-tag:");
     }
 
     JSONObject write(String operation, JSONObject input) throws Exception {

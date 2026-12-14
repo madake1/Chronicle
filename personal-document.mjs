@@ -162,6 +162,11 @@ function inlineMarkdown(nodes = []) {
   return parts.join('');
 }
 
+export function fencedCode(content, language = '') {
+  const fence = '~'.repeat(Math.max(2, ...[...content.matchAll(/~+/g)].map(match => match[0].length)) + 1);
+  return fence + language + '\n' + content + (content && !content.endsWith('\n') ? '\n' : '') + fence;
+}
+
 function blockMarkdown(node) {
   const blocks = node.content ?? [];
   switch (node.type) {
@@ -175,11 +180,8 @@ function blockMarkdown(node) {
       return blocks.map(blockMarkdown).join('\n\n').split('\n').map(line => '> ' + line).join('\n');
     case 'horizontalRule':
       return '---';
-    case 'codeBlock': {
-      const content = blocks.map(block => block.text).join('');
-      const fence = '~'.repeat(Math.max(2, ...[...content.matchAll(/~+/g)].map(match => match[0].length)) + 1);
-      return fence + (node.attrs.language ?? '') + '\n' + content + (content && !content.endsWith('\n') ? '\n' : '') + fence;
-    }
+    case 'codeBlock':
+      return fencedCode(blocks.map(block => block.text).join(''), node.attrs.language ?? '');
     case 'bulletList':
     case 'orderedList': {
       const tight = blocks.every(item => item.content.filter(child => child.type === 'paragraph').every(child => child.attrs?.tight));

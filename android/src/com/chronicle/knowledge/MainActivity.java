@@ -143,6 +143,7 @@ public class MainActivity extends Activity {
                                     Library.Image pending = lanSync.isReplica() ? outbox.image(lanSync.libraryId(), parts[3], parts[5]) : null;
                                     yield pending != null ? pending : library.image(parts[3], parts[5]);
                                 }
+                                case "knowledge-review" -> library.image(parts[3], parts[5]);
                                 case "journal-review" -> library.journalImage(parts[3], parts[5]);
                                 case "journal" -> {
                                     Library.Image pending = lanSync.isReplica() ? outbox.image(lanSync.libraryId(),
@@ -198,8 +199,8 @@ public class MainActivity extends Activity {
                         }
                         case "get" -> {
                             String id = input.getString("id");
-                            Outbox.Item pending = lanSync.isReplica() ? outbox.find(lanSync.libraryId(), id) : null;
-                            yield pending == null ? library.get(id) : outbox.view(pending);
+                            if (lanSync.isReplica()) yield outbox.knowledgeDetail(lanSync.libraryId(), library, id);
+                            yield KnowledgeBridge.snapshot(library, id);
                         }
                         case "workNote" -> library.workNote(input.getString("id"));
                         case "syncStatus" -> lanSync.status();
@@ -237,6 +238,16 @@ public class MainActivity extends Activity {
                             discardImport();
                             yield new JSONObject();
                         }
+                        case "knowledgeTag" -> {
+                            if (syncBusy || importing || backingUp) throw new Library.UserError("已有资料操作正在进行");
+                            JSONObject catalog = listing();
+                            yield outbox.queueTag(lanSync.isReplica() ? lanSync.libraryId() : "local", input,
+                                    catalog.getJSONArray("tags"), catalog.getJSONArray("notes"), lanSync.isReplica() ? null : library);
+                        }
+                        case "outboxClearKnowledgeTags" -> {
+                            outbox.clearRejectedKnowledgeTags(lanSync.libraryId());
+                            yield new JSONObject();
+                        }
                         case "tag" -> library.tag(input);
                         case "upload" -> library.upload(input);
                         case "discard" -> library.discard(input);
@@ -250,16 +261,23 @@ public class MainActivity extends Activity {
                             outbox.stopEdit();
                             yield new JSONObject();
                         }
-                        case "outboxSave" -> outbox.save(lanSync.libraryId(), input);
+                        case "outboxReview" -> KnowledgeBridge.review(library,
+                                outbox.find(lanSync.libraryId(), input.getString("id")), input.getString("id"));
+                        case "outboxUpdate" -> outbox.saveKnowledge(lanSync.libraryId(), input, library, false);
+                        case "outboxSave" -> {
+                            String id = input.getString("id");
+                            Outbox.Item item = outbox.find(lanSync.libraryId(), id);
+                            if (item != null && (Outbox.Operation.decode(item).action() != Outbox.Action.CREATE ||
+                                    !item.op().equals(input.optString("revision"))) ||
+                                    item == null && !input.isNull("revision")) throw new Library.UserError("请重新打开手机稿");
+                            yield outbox.save(lanSync.libraryId(), input, library);
+                        }
                         case "outboxUpload" -> outbox.upload(lanSync.libraryId(), input);
                         case "outboxDiscard" -> {
                             outbox.discard(input.getString("id"), input.getString("name"));
                             yield new JSONObject();
                         }
-                        case "outboxDelete" -> {
-                            outbox.delete(lanSync.libraryId(), input.getString("id"));
-                            yield new JSONObject();
-                        }
+                        case "outboxDelete" -> KnowledgeBridge.delete(library, outbox, lanSync.libraryId(), input);
                         case "backup", "outboxBackup" -> {
                             runOnUiThread(() -> chooseBackup(operation.equals("outboxBackup")));
                             yield new JSONObject();
@@ -283,7 +301,7 @@ public class MainActivity extends Activity {
         var notes = new org.json.JSONArray();
         var ids = new java.util.HashSet<String>();
         for (Outbox.Item pending : outbox.items(lanSync.libraryId())) {
-            if (pending.id().startsWith("journal:") || pending.id().startsWith("journal-tag:")) continue;
+            if (pending.id().contains(":")) continue;
             JSONObject row = outbox.view(pending);
             row.remove("document");
             row.remove("images");
@@ -295,7 +313,7 @@ public class MainActivity extends Activity {
             JSONObject row = original.getJSONObject(i);
             if (!ids.contains(row.getString("id"))) notes.put(row);
         }
-        return value.put("notes", notes);
+        return Outbox.projectTags(value.put("notes", notes), outbox.items(lanSync.libraryId()), "knowledge-tag:");
     }
 
     private JSONObject worksListing() throws Exception {

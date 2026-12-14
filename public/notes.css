@@ -32,6 +32,9 @@
   border-radius: .4rem .4rem 0 0;
 }
 .rich-toolbar button, .rich-toolbar label { font-size: .85rem; }
+.rich-formatting { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.rich-formatting[hidden], .rich-source[hidden] { display: none; }
+.rich-toolbar [aria-pressed="true"] { background: var(--soft); color: var(--accent); }
 .rich-toolbar label { display: inline-flex; align-items: center; gap: .25rem; }
 .rich-toolbar input[type=color] { width: 1.6rem; padding: 0; }
 .rich-body .tiptap {
@@ -45,6 +48,11 @@
 }
 .rich-body .tiptap img { max-width: 100%; height: auto; }
 .rich-body .tiptap .ProseMirror-selectednode { outline: 2px solid currentColor; }
+.rich-source {
+  display: block; width: 100%; min-height: 18rem; resize: vertical;
+  padding: .8rem; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 .4rem .4rem;
+  font: .94rem/1.65 ui-monospace, Consolas, monospace; tab-size: 4;
+}
 :is(.rich-body, .note-preview) table { border-collapse: collapse; max-width: 100%; }
 :is(.rich-body, .note-preview) :is(td, th) { border: 1px solid var(--line); padding: .25rem .5rem; }
 .rich-body .selectedCell { background: var(--soft); }
@@ -54,8 +62,12 @@
 .note-preview :is(p, h1, h2, h3, h4, h5, h6) { white-space: pre-wrap; }
 .note-preview img { display: block; max-width: 100%; height: auto; }
 .note-preview blockquote { border-left: 3px solid var(--line); padding-left: .8rem; color: var(--muted); }
-.note-preview pre { overflow-x: auto; padding: .7rem; background: var(--soft); }
-:is(.rich-body .tiptap, .note-preview) pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+:is(.rich-body .tiptap, .note-preview) pre {
+  max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal;
+  padding: .75rem 1rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--soft);
+  font: .9em/1.6 ui-monospace, Consolas, monospace; tab-size: 4;
+}
+:is(.rich-body .tiptap, .note-preview) pre code { font: inherit; white-space: inherit; }
 
 .library-actions, .batch-toolbar {
   display: flex;
