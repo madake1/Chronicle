@@ -386,6 +386,7 @@ function read(id) {
   current = call('get', { id });
   activeId = id;
   $('read-title').textContent = label(current);
+  $('read-title').setAttribute('aria-label', label(current) + '，返回上一页');
   const chips = tagChips(current.tagIds);
   $('read-tags').replaceChildren(...chips);
   $('read-tags').hidden = !chips.length;
@@ -508,11 +509,60 @@ function renderTags(values) {
     return row;
   }));
 }
-function draftValue() {
-  return { title: $('title').value, tagIds: selected(), document: editor.getDocument() };
+function draftValue(document = editor.getDocument()) {
+  return { title: $('title').value, tagIds: selected(), document };
+}
+
+function bindDraftTags(section) {
+  const dialog = section.querySelector('.draft-tags');
+  const list = dialog.querySelector('.draft-tag-list');
+  const heading = el('strong');
+  const cancel = action('取消', () => dialog.close());
+  const done = action('完成', () => dialog.close('apply'));
+  done.autofocus = true;
+  const header = el('header');
+  header.append(cancel, heading, done);
+  dialog.prepend(header);
+  const name = el('span');
+  const count = el('span');
+  let initial;
+  const button = action('', () => {
+    initial = new Set([...list.querySelectorAll('input:checked')].map(input => input.value));
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+  });
+  dialog.addEventListener('close', () => {
+    if (dialog.returnValue === 'apply') return;
+    for (const input of list.querySelectorAll('input[type=checkbox]')) {
+      input.checked = initial.has(input.value);
+    }
+    updateTags();
+  });
+  button.className = 'draft-tag-button';
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.append(name, count);
+  section.querySelector('.mobile-draft-row input').after(button);
+
+  function updateTags() {
+    const names = [...list.querySelectorAll('input:checked')].map(input => input.parentElement.textContent.trim());
+    name.textContent = names.length ? names[0] : '＋ 标签';
+    count.textContent = names.length > 1 ? '+' + (names.length - 1) : '';
+    heading.textContent = names.length ? '已选 ' + names.length + ' 个标签' : '选择标签';
+    button.setAttribute('aria-label', names.length ? '修改标签，已选' + names.join('、') : '选择标签');
+  }
+  list.addEventListener('change', updateTags);
+  return updateTags;
 }
 
 function bindDraftTools(section) {
+  const updateTags = bindDraftTags(section);
   const tools = section.querySelector('.mobile-draft-tools');
   const format = section.querySelector('.mobile-draft-format');
   const toggle = section.querySelector('.mobile-draft-toggle');
@@ -533,7 +583,7 @@ function bindDraftTools(section) {
     toggle.hidden = !compact;
     format.hidden = compact && !open;
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.textContent = open ? '正文格式 ▴' : '正文格式 ▾';
+    toggle.textContent = open ? '格式 ▴' : '格式 ▾';
   }
 
   content.addEventListener('scroll', update, { passive: true });
@@ -546,7 +596,9 @@ function bindDraftTools(section) {
     update();
   });
   return {
+    updateTags,
     mount(toolbar) {
+      updateTags();
       format.replaceChildren(toolbar);
       open = false;
       update();
@@ -572,6 +624,7 @@ function openDraft(note) {
   editor = createRichEditor($('editor'), {
     assetsUrl: () => assetPath(id),
     markdownImport: false,
+    markdownSource: true,
     pickImage: () => $('image').click(),
     discard: async name => { call(syncState.readonly ? 'outboxDiscard' : 'discard', { id, name }); authorization.delete(name); },
     async upload(file) {
@@ -589,7 +642,7 @@ function openDraft(note) {
 }
 function closeDraft() {
   if (saving) return false;
-  if ((editor.pending() || JSON.stringify(draftValue()) !== baseline) &&
+  if ((editor.pending() || editor.sourceChanged() || JSON.stringify(draftValue()) !== baseline) &&
       !confirm('有未保存的内容。放弃修改？')) return false;
   editor.destroy();
   editor = undefined;
@@ -610,6 +663,7 @@ for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
 };
 $('back').onclick = attempt(() => screen === 'journal' ? journal.back() : screen === 'draft' ? closeDraft() : backDetail());
 $('work-back').onclick = attempt(backDetail);
+$('read-title').onclick = attempt(backDetail);
 $('edit').onclick = attempt(() => screen === 'journal' ? journal.edit() : openDraft(current));
 $('cancel').onclick = attempt(() => screen === 'journal' ? journal.cancel() : closeDraft());
 $('remove').onclick = attempt(() => {
@@ -629,13 +683,14 @@ $('tag-add').onclick = attempt(() => {
   const tag = call('tag', { name: $('tag-name').value, parentId: $('tag-parent').value || null });
   refresh();
   renderTags([...values, tag.id]);
+  knowledgeDraftTools.updateTags();
   $('tag-name').value = '';
 });
 $('save').onclick = attempt(async () => {
   if (screen === 'journal') return journal.submit();
   if (saving) return;
   if (editor.pending()) throw new Error('请等待图片处理完成');
-  const draft = draftValue();
+  const draft = draftValue(editor.documentForSave());
   if (!hasBody(draft.document)) throw new Error('请填写知识正文');
   validatePersonalDocument(draft.document, name => granted.get(name));
   saving = $('save').disabled = true;
@@ -671,6 +726,8 @@ for (const button of document.querySelectorAll('[data-page]')) button.onclick = 
   view(page);
 });
 window.chronicleBack = () => {
+  const picker = document.querySelector('.draft-tags[open]');
+  if (picker) { picker.close(); return true; }
   if (filterDialog.open) { filterDialog.close('cancel'); return true; }
   if (screen === 'sync') {
     if (!syncBusy) view(page);

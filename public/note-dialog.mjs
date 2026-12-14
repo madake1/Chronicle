@@ -60,7 +60,8 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
   let current;
 
   function dirty() {
-    return isOpen() && current?.editing && (JSON.stringify(editor?.getDocument()) !== current.baseline || current.metadata?.dirty());
+    return isOpen() && current?.editing && (editor?.sourceChanged() ||
+      JSON.stringify(editor?.getDocument()) !== current.baseline || current.metadata?.dirty());
   }
 
   function refresh() {
@@ -133,6 +134,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     editor?.destroy();
     const assetsUrl = current.url + '/assets';
     editor = createRichEditor(editorHost, {
+      markdownSource: entity === '知识',
       discard: name => noteRequest(assetsUrl + '/' + name, { method: 'DELETE', keepalive: true }),
       assetsUrl: () => assetsUrl,
       pickImage: () => image.click(),
@@ -206,7 +208,7 @@ export function createNoteDialog(dialog, { entity = '笔记', untitledFile = 'no
     const note = await (await noteRequest(current.url + '/document', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ document: editor.getDocument(), revision: current.revision, metadata }),
+      body: JSON.stringify({ document: editor.documentForSave(), revision: current.revision, metadata }),
     })).json();
     if (inline) {
       closeInline();

@@ -106,7 +106,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       <div class="journal-editor"></div>
       ${mobile ? '<label>随记日期 <input type="date" required></label>' : ''}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
-      <details><summary>标签</summary><div class="journal-tag-choices"></div></details>
+      ${mobile ? '<dialog class="draft-tags" aria-label="选择标签"><div class="journal-tag-choices draft-tag-list"></div></dialog>'
+        : '<details><summary>标签</summary><div class="journal-tag-choices"></div></details>'}
     </form>
     <button type="button" data-action="clear-tags" hidden>清除被拒绝的标签操作</button>
     <p class="journal-status" role="status"></p>${tagDialog}`;

@@ -77,7 +77,7 @@
     </dialog>
     <section id="journal" hidden></section>
     <section id="reader" hidden>
-      <h2 id="read-title"></h2>
+      <h2 class="knowledge-read-heading"><button id="read-title" type="button"></button></h2>
       <p id="read-tags" class="tag-chips" hidden></p><p id="read-queue" class="queue-label" hidden></p>
       <article class="note-preview" id="body"></article><div id="knowledge-related"></div>
     </section>
@@ -91,10 +91,10 @@
       </div>
       <div id="editor"></div>
       <input id="image" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-      <details><summary>标签</summary><div id="tags"></div>
+      <dialog class="draft-tags" aria-label="选择标签"><div id="tags" class="draft-tag-list"></div>
         <div id="tag-create"><label>新标签<input id="tag-name" maxlength="100"></label>
           <label>上级标签<select id="tag-parent"></select></label><button id="tag-add">添加标签</button></div>
-      </details>
+      </dialog>
     </section>
   </main>
   <nav class="bottom-nav" aria-label="主要页面">
