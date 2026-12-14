@@ -35,7 +35,8 @@ final class JournalWebCheck {
                     ((android.view.ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0)).getChildAt(0));
             await("Boolean(document.querySelector('[data-page=journal]')?.onclick)");
             if (knowledgeCase != null) {
-                verifyKnowledge(knowledgeCase);
+                if (knowledgeCase.startsWith("works-")) verifyWorks(knowledgeCase);
+                else verifyKnowledge(knowledgeCase);
                 return;
             }
             evaluate("document.querySelector('[data-page=journal]').click()");
@@ -82,6 +83,55 @@ final class JournalWebCheck {
         } finally {
             instrumentation.runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyWorks(String operation) throws Exception {
+        evaluate("window.q=s=>document.querySelector(s); window.confirm=message=>{window.promptText=message;return true}");
+        await("!q('#new').hidden && Boolean(q('#work-list button'))");
+        if (operation.equals("works-web-create")) {
+            evaluate("q('#new').click();q('#work-form [name=title]').value='New work';q('#work-targets input[type=checkbox]').click();q('#work-save').click()");
+            await("q('#work-title').textContent==='New work'");
+            evaluate("q('#work-write').click()");
+            await("Boolean(q('#work-editor .tiptap'))");
+            addImage(SECOND_PNG, "#work-writing");
+            await("Boolean(q('#work-editor img[name]'))");
+        } else {
+            evaluate("[...document.querySelectorAll('#work-list button')].find(b=>/合成跨纪元|Phone work|Desktop work/.test(b.textContent)).click()");
+            await("!q('#work-reader').hidden");
+            switch (operation) {
+                case "works-web-edit" -> {
+                    evaluate("q('#work-edit').click();q('#work-form [name=title]').value='Phone work';q('#work-targets input:checked').click();q('#work-save').click()");
+                    await("q('#work-title').textContent==='Phone work'");
+                    evaluate("q('#work-write').click()");
+                    await("q('#work-editor img[name]')?.naturalWidth>0");
+                    evaluate("const body=q('#work-editor .tiptap');body.focus();getSelection().collapse(body,body.childNodes.length);" +
+                            "document.execCommand('insertParagraph');document.execCommand('insertText',false,'Work addition')");
+                    await("q('#work-editor .tiptap').textContent.includes('Work addition')");
+                    addImage(SECOND_PNG, "#work-writing");
+                    await("q('#work-editor .tiptap').textContent.includes('Work addition') && document.querySelectorAll('#work-editor img[name]').length===2");
+                }
+                case "works-web-confirm" -> {
+                    evaluate("q('#work-write').click();q('#work-save').click()");
+                    await("q('#work-error').textContent.includes('核对') && q('#work-review').textContent.includes('Desktop work')");
+                    evaluate("q('#work-review').open=true");
+                    await("q('#work-review img')?.naturalWidth>0 && q('#work-editor .tiptap').textContent.includes('Work addition')");
+                    evaluate("q('#work-confirm').click()");
+                }
+                case "works-web-unwrite" -> {
+                    evaluate("q('#work-unwrite').click()");
+                    await("q('#work-note').textContent==='' && q('#work-status').textContent.includes('笔记待删除')");
+                    return;
+                }
+                case "works-web-delete" -> {
+                    evaluate("q('#work-remove').click()");
+                    await("window.promptText?.includes('1 处专题引用') && q('#work-remove').textContent==='撤销删除'");
+                    return;
+                }
+                default -> throw new AssertionError(operation);
+            }
+        }
+        evaluate("q('#work-save').click()");
+        await("!q('#work-dialog').open && q('#work-status').textContent==='待同步' && q('#work-note img')?.naturalWidth>0");
     }
 
     private void verifyKnowledge(String operation) throws Exception {
@@ -219,7 +269,7 @@ final class JournalWebCheck {
             Thread.sleep(100);
         } while (android.os.SystemClock.elapsedRealtime() < deadline);
         throw new AssertionError("WebView condition failed: " + condition + " / " +
-                evaluate("JSON.stringify({error:document.querySelector('#status')?.textContent,status:document.querySelector('.journal-status')?.textContent, " +
-                        "editor:document.querySelector('#editor .tiptap, .journal-editor .tiptap')?.innerHTML})"));
+                evaluate("JSON.stringify({error:document.querySelector('#status')?.textContent,work:document.querySelector('#work-error')?.textContent,status:document.querySelector('.journal-status')?.textContent, " +
+                        "editor:document.querySelector('#editor .tiptap, #work-editor .tiptap, .journal-editor .tiptap')?.innerHTML})"));
     }
 }

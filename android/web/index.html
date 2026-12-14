@@ -48,9 +48,39 @@
       <ul class="catalog" id="work-list"></ul>
     </section>
     <section id="work-reader" hidden>
-      <button id="work-back">返回</button><h2 id="work-title"></h2><div id="work-info"></div>
+      <button id="work-back">返回</button><div id="work-actions" hidden>
+        <button id="work-edit">编辑作品</button><button id="work-write">写笔记</button>
+        <button id="work-unwrite">删除笔记</button><button id="work-remove">删除作品</button>
+      </div><p id="work-status"></p><h2 id="work-title"></h2><div id="work-info"></div>
       <article id="work-note" class="note-preview"></article><div id="work-related"></div>
     </section>
+    <dialog id="work-dialog" aria-labelledby="work-heading">
+      <div class="work-bar"><button id="work-cancel">取消</button><strong id="work-heading"></strong><button id="work-save">保存</button></div>
+      <div id="work-error" role="alert"></div>
+      <div class="work-scroll">
+        <section id="work-conflict" hidden>
+          <strong>提交未生效，手机原稿已保留</strong>
+          <details id="work-review"><summary>核对电脑版本</summary><p></p><article class="note-preview"></article>
+            <label><input type="checkbox" id="work-confirm"> 已核对，按手机修改覆盖对应内容</label>
+          </details>
+        </section>
+        <form id="work-form" class="work-grid">
+          <label class="span">作品名称<input name="title" required maxlength="180"></label>
+          <label>类型<select name="type"><option>游戏</option><option>小说</option><option>电影</option><option>电视剧</option><option>其他</option></select></label>
+          <label>状态<select name="status"><option>未开始</option><option>进行中</option><option>已完成</option><option>已放弃</option></select></label>
+          <details class="span" id="work-targets"><summary></summary><input type="search" placeholder="搜索知识" aria-label="搜索关联知识"><div></div></details>
+          <label>地区<input name="region"></label><label>历史时期<input name="period"></label>
+          <label>历史背景<select name="basis"><option value="">未填写</option><option>真实历史</option><option>历史架空</option><option>完全虚构</option></select></label>
+          <label>评分（0–10）<input name="rating" type="number" min="0" max="10" step="0.5"></label>
+          <label>开始日期<input type="date" name="startedOn"></label><label>结束日期<input type="date" name="endedOn"></label>
+          <label class="span">体验时长（分钟）<input type="number" name="durationMinutes" min="0" step="1"></label>
+          <label class="span">简介<textarea name="synopsis" rows="3"></textarea></label>
+          <label class="span">简评<textarea name="notes" rows="3"></textarea></label>
+          <label class="span">相关链接<textarea name="links" rows="2"></textarea></label>
+        </form>
+        <div id="work-writing" hidden><div id="work-editor"></div><input id="work-image" type="file" accept="image/*" multiple hidden></div>
+      </div>
+    </dialog>
     <section id="timeline" hidden>
       <div class="timeline-tools">
         <button id="zoom-in" aria-label="放大时间轴">＋</button><button id="zoom-out" aria-label="缩小时间轴">−</button>

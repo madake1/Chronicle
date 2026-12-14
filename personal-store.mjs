@@ -132,6 +132,53 @@ export function personalStore(db) {
     });
   }
 
+  // Hash the stored metadata bytes, not a reserialization of legacy fields on Android.
+  function workVersion(id) {
+    const work = get('SELECT metadata FROM works WHERE id=?', id);
+    if (!work) return null;
+    const key = 'work:' + id, owner = workDocument(id);
+    const hash = value => createHash('sha256').update(value).digest('hex');
+    const revision = get('SELECT revision FROM documents WHERE work_id=?', id)?.revision ?? null;
+    const pairs = all('SELECT first,second FROM relations WHERE first IN (?,?) OR second IN (?,?) ORDER BY first,second',
+      key, owner, key, owner).map(row => [row.first, row.second]);
+    const topics = all('SELECT topic_id FROM topic_works WHERE work_id=? ORDER BY topic_id', id).map(row => row.topic_id);
+    return hash(JSON.stringify([hash(work.metadata), revision, pairs, topics]));
+  }
+
+  function writeSyncWork({ entityId: id, action, payload }, revision, staged) {
+    if (!db.isTransaction) throw new Error('Work write requires an authority transaction');
+    const key = 'work:' + id, owner = workDocument(id);
+    const { patch, targets, noteAction, document, images } = payload;
+    if (action === 'delete' || noteAction === 'delete') {
+      run('DELETE FROM draft_images WHERE owner_key=?', owner);
+      if (action === 'delete') run('DELETE FROM works WHERE id=?', id); // topic_works keeps the original ID and hint
+      else run('DELETE FROM documents WHERE id=?', owner);
+    }
+    if (action !== 'delete') {
+      if (action === 'create') {
+        run('INSERT INTO works SELECT ?,coalesce(max(position),-1)+1,? FROM works', id,
+          JSON.stringify({ id, segments: [], ...patch }));
+        run('INSERT INTO relation_targets VALUES (?,NULL,?,NULL)', key, id);
+      } else if (Object.keys(patch).length) {
+        const current = parse(get('SELECT metadata FROM works WHERE id=?', id));
+        run('UPDATE works SET metadata=? WHERE id=?', JSON.stringify({ ...current, ...patch }), id);
+      }
+      if (noteAction === 'save') {
+        writeSyncDocument(owner, { work: id }, document, images, revision, staged);
+        run('INSERT OR IGNORE INTO relation_targets VALUES (?,NULL,NULL,?)', owner, owner);
+      }
+      if (targets) {
+        const wanted = new Set(targets.map(knowledgeDocument));
+        for (const { first } of all("SELECT first FROM relations WHERE second=? AND first LIKE 'knowledge:%'", key)) {
+          if (!wanted.delete(first)) run('DELETE FROM relations WHERE first=? AND second=?', first, key);
+        }
+        for (const first of wanted) run('INSERT INTO relations VALUES (?,?)', first, key);
+      }
+    }
+    run('UPDATE library SET versioned_writes=1 WHERE singleton=1');
+    collectUnreferencedImages(db, Date.now(), false);
+  }
+
   function readKnowledge() {
     const tags = all('SELECT id, name, parent_id AS parentId FROM tags ORDER BY rowid');
     const tagIds = new Map();
@@ -213,6 +260,19 @@ export function personalStore(db) {
     tags.forEach((tag, position) => run('INSERT INTO knowledge_tags VALUES (?, ?, ?)', id, tag, position));
   }
 
+  function writeSyncDocument(owner, owners, document, images, revision, staged) {
+    const aliases = new Map(images.map(image => [image.name, image.hash]));
+    const { root } = validatePersonalDocument(document, name => aliases.get(name));
+    run(`INSERT INTO documents (id,knowledge_id,work_id,revision,format_version,body) VALUES (?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body, revision=excluded.revision, format_version=excluded.format_version`,
+    owner, owners.knowledge ?? null, owners.work ?? null, revision, documentFormatVersion, JSON.stringify(root.toJSON()));
+    run('DELETE FROM document_images WHERE document_id=?', owner);
+    for (const { name, hash, mime } of images) {
+      if (staged.has(hash)) run('INSERT OR IGNORE INTO images VALUES (?,?,?)', hash, mime, staged.get(hash));
+      run('INSERT INTO document_images (document_id,name,image_id) VALUES (?,?,?)', owner, name, hash);
+    }
+  }
+
   function updateSyncKnowledge({ knowledgeId: id, changes, title, tagIds, document, images }, revision, at, staged) {
     if (!db.isTransaction) throw new Error('Knowledge update requires an authority transaction');
     const metadata = parse(get('SELECT metadata FROM knowledge WHERE id=?', id));
@@ -220,14 +280,7 @@ export function personalStore(db) {
     if (changes.includes('tagIds')) replaceTags(id, tagIds);
     if (changes.includes('document')) {
       const owner = knowledgeDocument(id);
-      const aliases = new Map(images.map(image => [image.name, image.hash]));
-      const { root } = validatePersonalDocument(document, name => aliases.get(name));
-      run('UPDATE documents SET body=?, revision=? WHERE id=?', JSON.stringify(root.toJSON()), revision, owner);
-      run('DELETE FROM document_images WHERE document_id=?', owner);
-      for (const { name, hash, mime } of images) {
-        if (staged.has(hash)) run('INSERT OR IGNORE INTO images VALUES (?,?,?)', hash, mime, staged.get(hash));
-        run('INSERT INTO document_images (document_id,name,image_id) VALUES (?,?,?)', owner, name, hash);
-      }
+      writeSyncDocument(owner, { knowledge: id }, document, images, revision, staged);
       collectUnreferencedImages(db, Date.now(), false);
     }
     metadata.updatedAt = at;
@@ -348,7 +401,7 @@ export function personalStore(db) {
   }
 
   return {
-    upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
+    workVersion, writeSyncWork, upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
     syncKnowledgeState, updateSyncKnowledge, removeSyncKnowledge, checkSyncTag, writeSyncTag,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),

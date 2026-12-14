@@ -402,6 +402,9 @@ final class LanSync {
                     && !capability.optBoolean("knowledgeCrud")) {
                 throw new Library.UserError("请先升级电脑端以同步知识修改和标签，手机原稿已保留");
             }
+            if (operation.entity() == Outbox.Entity.WORK && !capability.optBoolean("workCrud")) {
+                throw new Library.UserError("请先升级电脑端以同步作品，手机原稿已保留");
+            }
             progress.accept("提交离线资料");
             String path = base + item.op();
             JSONObject receipt = null;
