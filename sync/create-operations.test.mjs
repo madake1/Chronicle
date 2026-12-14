@@ -209,9 +209,9 @@ test('desktop stale-state write serializes with phone commit, loss and replay pr
   }
 });
 
-test('paired catalog edits recheck versions, attachment ownership and reference impact at commit', async () => {
+test('paired catalog edits recheck versions, attachment ownership and reference impact at commit', async t => {
   const root = await mkdtemp(join(tmpdir(), 'chronicle-knowledge-'));
-  const file = join(root, 'library.sqlite');
+  const file = join(root, 'chronicle.sqlite');
   const library = randomUUID();
   let db, operations;
   try {
@@ -283,6 +283,32 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
       changes: ['title'], title: 'Repaired' })).status, 'committed');
     assert.equal(store.syncKnowledgeState(legacy).title, 'Repaired');
     assert.equal(store.syncKnowledgeState(legacy).revision, emptyNote.revision);
+    await t.test('backup preserves untyped receipts for historical knowledge and tag IDs', async () => {
+      const id = 'Legacy_note-01', tagId = 'Tag_1-a';
+      const current = store.readKnowledge();
+      store.writeKnowledge({ ...current, notes: [...current.notes,
+        { id, title: 'Original', tagIds: [], createdAt: new Date().toISOString() }] },
+      { id, source: document('Original'), revision: 'd'.repeat(64) });
+      const before = store.syncKnowledgeState(id);
+      const tagReceipt = await submit({ kind: 'knowledge-tag', knowledgeId: tagId, opId: randomUUID(),
+        revision: null, before: null, after: { id: tagId, name: 'Legacy', parentId: null } });
+      const noteReceipt = await submit({ ...change(), knowledgeId: id, revision: before.revision,
+        metadataVersion: knowledgeMetadataVersion(before, []), changes: ['tagIds'], tagIds: [tagId] });
+      for (const receipt of [tagReceipt, noteReceipt]) {
+        assert.equal(receipt.status, 'committed');
+        assert.equal(receipt.entity, undefined);
+      }
+      const saved = join(root, 'historical.sqlite');
+      const receipts = handle => handle.prepare('SELECT * FROM sync_create_receipts ORDER BY op_id').all();
+      const original = receipts(db);
+      await savePersonalBackup({ data: root, mode: 'formal', destination: saved });
+      const copy = openLibrarySnapshot(saved, 'formal');
+      try {
+        validatePersonalLibrary(copy);
+        assert.deepEqual(receipts(copy), original);
+        assert.deepEqual(personalStore(copy).syncKnowledgeState(id).tagIds, [tagId]);
+      } finally { copy.close(); }
+    });
     const old = change();
     assert.equal((await submit(old, () => {
       db.prepare("UPDATE knowledge SET metadata=json_set(metadata,'$.title','Concurrent') WHERE id=?").run(note);
