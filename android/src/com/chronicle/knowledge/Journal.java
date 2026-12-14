@@ -26,7 +26,7 @@ final class Journal {
         JSONObject result;
         SQLiteDatabase db = library.getReadableDatabase();
         try (Cursor rows = db.rawQuery("SELECT title,date,created_at,updated_at,revision,body FROM journal WHERE id = ?", new String[]{id})) {
-            require(rows.moveToFirst(), "找不到手记");
+            require(rows.moveToFirst(), "找不到随记");
             result = new JSONObject().put("id", id).put("title", rows.getString(0)).put("date", rows.getString(1))
                     .put("createdAt", rows.getString(2)).put("updatedAt", rows.getString(3))
                     .put("revision", rows.getString(4)).put("document", new JSONObject(rows.getString(5)));
@@ -43,7 +43,7 @@ final class Journal {
     }
 
     JSONObject list() throws Exception {
-        JSONArray notes = new JSONArray(), tags = new JSONArray();
+        JSONArray notes = new JSONArray();
         SQLiteDatabase db = library.getReadableDatabase();
         try (Cursor rows = db.rawQuery("SELECT id FROM journal ORDER BY date DESC,id", null)) {
             while (rows.moveToNext()) {
@@ -55,11 +55,17 @@ final class Journal {
                 notes.put(entry.put("text", plain.toString()));
             }
         }
+        return new JSONObject().put("notes", notes).put("tags", tags());
+    }
+
+    JSONArray tags() throws Exception {
+        JSONArray tags = new JSONArray();
+        SQLiteDatabase db = library.getReadableDatabase();
         try (Cursor rows = db.rawQuery("SELECT id,name,parent_id FROM journal_tags ORDER BY id", null)) {
             while (rows.moveToNext()) tags.put(new JSONObject().put("id", rows.getString(0))
                     .put("name", rows.getString(1)).put("parentId", rows.isNull(2) ? JSONObject.NULL : rows.getString(2)));
         }
-        return new JSONObject().put("notes", notes).put("tags", tags);
+        return tags;
     }
 
     JSONObject remove(JSONObject input) throws Exception {

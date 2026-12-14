@@ -407,7 +407,7 @@ final class LanSync {
                 receipt = prepared.optJSONObject("receipt");
                 if (receipt == null) {
                     String session = prepared.getString("session");
-                    JSONArray manifest = new JSONObject(item.payload()).getJSONArray("images");
+                    JSONArray manifest = Outbox.Operation.decode(item).images();
                     var expected = new java.util.HashSet<String>();
                     for (int i = 0; i < manifest.length(); i++) expected.add(manifest.getJSONObject(i).getString("hash"));
                     JSONArray missing = prepared.getJSONArray("missing");
