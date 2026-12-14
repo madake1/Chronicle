@@ -63,7 +63,7 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
-        if (operation.startsWith("knowledge-")) return verifyKnowledge(context, operation);
+        if (operation.startsWith("knowledge-") || operation.startsWith("works-")) return verifyCatalog(context, operation);
         if (operation.startsWith("journal-")) return verifyJournal(context, operation);
         if (operation.startsWith("outbox-")) return verifyOutbox(context, operation);
         if (operation.startsWith("space-")) return verifySpace(context, directory, operation);
@@ -158,10 +158,10 @@ public final class LibraryCheck extends Instrumentation {
         }
     }
 
-    private JSONObject verifyKnowledge(Context context, String operation) throws Exception {
+    private JSONObject verifyCatalog(Context context, String operation) throws Exception {
         check(isIsolatedQa(context), "isolated QA package required");
         String id = arguments.getString("knowledgeId");
-        if (operation.startsWith("knowledge-web-")) {
+        if (operation.startsWith("knowledge-web-") || operation.startsWith("works-web-")) {
             new JournalWebCheck(this).run(arguments.getString("lab"), null, operation);
         }
         LanSync sync = new LanSync(context);

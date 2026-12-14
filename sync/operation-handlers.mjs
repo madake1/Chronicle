@@ -1,6 +1,7 @@
 import { validatePersonalDocument } from '../personal-document-schema.mjs';
 import { knowledgeMetadataVersion } from '../knowledge.mjs';
 import { journalStore, validJournalDate } from '../journal.mjs';
+import { experienceError } from '../public/experience.mjs';
 import { digest, spec } from './snapshot.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -12,7 +13,8 @@ const types = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif'
 export function decodeOperation({ payload, hash }) {
   if (typeof payload !== 'string' || !sha.test(hash) || digest(payload) !== hash) return null;
   const value = JSON.parse(payload);
-  const entityPattern = value?.version === 2 && value.kind?.startsWith('knowledge-') ? /^[a-zA-Z0-9_-]{1,100}$/ : uuid;
+  const catalog = value?.version === 2 && /^(knowledge|work)-/.test(value.kind);
+  const entityPattern = catalog ? /^[a-zA-Z0-9_-]{1,100}$/ : uuid;
   if (typeof value?.knowledgeId !== 'string' || !entityPattern.test(value.knowledgeId)) return null;
   if (![value?.opId, value?.libraryId].every(id => typeof id === 'string' && uuid.test(id))) return null;
   let entity, action, expectedRevision = null;
@@ -22,6 +24,12 @@ export function decodeOperation({ payload, hash }) {
   } else if (value.version === 2 && (value.revision === null || typeof value.revision === 'string' && sha.test(value.revision))) {
     expectedRevision = value.revision;
     switch (value.kind) {
+      case 'work-save':
+      case 'work-delete':
+        entity = 'work';
+        action = value.kind === 'work-delete' ? 'delete' : expectedRevision ? 'update' : 'create';
+        if ((action === 'delete' && !expectedRevision) || (action === 'create' && !uuid.test(value.knowledgeId))) return null;
+        break;
       case 'knowledge-update':
       case 'knowledge-delete':
         if (!expectedRevision || !sha.test(value.metadataVersion)) return null;
@@ -77,6 +85,26 @@ function documentImages(value, requireBody) {
 }
 
 
+const workFields = ['title', 'type', 'status', 'region', 'period', 'basis', 'rating', 'synopsis', 'notes', 'links'];
+function workImages({ action, payload }) {
+  const { patch, targets, noteAction, images } = payload;
+  if (!Array.isArray(images)) return null;
+  if (action === 'delete') return images.length ? null : new Map();
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch) ||
+      Object.keys(patch).some(key => key === 'experience' ? experienceError(patch[key]) :
+        !workFields.includes(key) || typeof patch[key] !== 'string')) return null;
+  if (action === 'create' && !['title', 'type', 'status'].every(key => Object.hasOwn(patch, key))) return null;
+  if (patch.title !== undefined && (!patch.title.trim() || patch.title.length > 180) ||
+      patch.type !== undefined && !['游戏', '小说', '电影', '电视剧', '其他'].includes(patch.type) ||
+      patch.status !== undefined && !['未开始', '进行中', '已完成', '已放弃'].includes(patch.status) ||
+      patch.rating && !/^(?:[0-9](?:\.[05])?|10(?:\.0)?)$/.test(patch.rating)) return null;
+  if (!['keep', 'save', 'delete'].includes(noteAction)) return null;
+  if (targets !== undefined && (!Array.isArray(targets) || new Set(targets).size !== targets.length ||
+      targets.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)))) return null;
+  return noteAction === 'save' ? documentImages({ ...payload, title: '', tagIds: [] }, false) :
+    images.length ? null : new Map();
+}
+
 const reject = code => ({ status: 'rejected', code });
 const missing = (ids, exists) => {
   const missingTags = ids.filter(id => !exists(id));
@@ -122,9 +150,30 @@ export function operationHandlers(db, store) {
     },
   };
 
+  const work = {
+    images: workImages,
+    check({ entityId, action, expectedRevision, payload }) {
+      if (store.workVersion(entityId) !== expectedRevision) return reject('work-version-conflict');
+      if (action !== 'delete' && payload.targets?.some(id => !note.get(id))) return reject('work-target-missing');
+    },
+    reusable({ entityId, images }) {
+      const owned = db.prepare('SELECT image_id FROM document_images WHERE document_id=? AND name=?');
+      const reusable = new Set(images.map(image => image.hash));
+      for (const { name, hash } of images) {
+        if (owned.get('work-note:' + entityId, name)?.image_id !== hash) reusable.delete(hash);
+      }
+      return reusable;
+    },
+    write(operation, revision, at, staged) {
+      store.writeSyncWork(operation, revision, staged);
+    },
+  };
   const noImages = () => new Map();
   const noReuse = () => new Set();
   return {
+    'work:create': work,
+    'work:update': work,
+    'work:delete': work,
     'knowledge:create': knowledge,
     'knowledge:update': {
       images: ({ payload }) => Array.isArray(payload.changes) && payload.changes.length > 0 &&

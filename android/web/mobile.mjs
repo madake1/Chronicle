@@ -1,3 +1,4 @@
+import { mountWorkEditor } from './work-editor.mjs';
 import { call, tagInput } from './bridge.mjs';
 import { tagsWithPaths, tagPath } from '../../public/tag-manager.mjs';
 import { mountJournal } from '../../public/journal-ui.mjs';
@@ -147,9 +148,9 @@ function view(name) {
   if (name === 'catalog' || name === 'timeline') ensureCatalog();
   screen = name;
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
-  $('new').hidden = name !== 'catalog' && name !== 'journal';
+  $('new').hidden = !(name === 'works' && syncState.readonly) && name !== 'catalog' && name !== 'journal';
   $('new').disabled = name === 'journal';
-  $('new').setAttribute('aria-label', name === 'journal' ? '新增随记' : '新增知识');
+  $('new').setAttribute('aria-label', name === 'works' ? '新增作品' : name === 'journal' ? '新增随记' : '新增知识');
   $('edit').hidden = $('remove').hidden = false;
   $('remove').textContent = '删除';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
@@ -186,7 +187,7 @@ function attempt(action) {
 const label = note => note.title || '无标题知识';
 const assetPath = id => '/api/knowledge/' + id + '/assets';
 const editablePending = note => ['draft', 'rejected'].includes(note?.queueStatus);
-const queueLabel = note => note.kind === 'knowledge-delete' ?
+const queueLabel = note => (note.deleting || note.kind === 'knowledge-delete') ?
   ({ draft: '待同步删除，可撤销', rejected: '删除未生效，请撤销后重新核对', unknown: '删除等待确认', uploaded: '已删除，等待更新副本' })[note.queueStatus] :
   note.receipt?.code === 'knowledge-version-conflict' ? '电脑端已变更，请编辑并核对版本' : ({
   draft: '待同步', unknown: '等待电脑确认', uploaded: '已上传，待更新副本',
@@ -336,9 +337,20 @@ function experienceText(work) {
   ].filter(Boolean).join(' · ');
 }
 
+const workQueue = work => work.deletingNote && work.queueStatus === 'draft' ? '笔记待删除，可放弃原稿撤销' : queueLabel(work);
+const workEditor = mountWorkEditor({
+  imageData, report, getNotes: () => { ensureCatalog(); return notes; },
+  changed(id) {
+    refresh();
+    if (!works.some(row => row.id === id)) backDetail();
+    else if (screen === 'works') openDetail('work', id);
+    else readWork(id);
+  },
+});
+
 function workCard(work) {
   return listEntry(work.title,
-    [[work.type, experienceText(work)].filter(Boolean).join(' · '), work.notes],
+    [[workQueue(work), work.type, experienceText(work)].filter(Boolean).join(' · '), work.notes],
     () => openDetail('work', work.id));
 }
 
@@ -369,8 +381,11 @@ function readWork(id) {
   const work = works.find(item => item.id === id);
   if (!work) throw new Error('作品已不存在');
   activeId = id;
+  workEditor.actions(work, syncState.readonly);
+  $('work-status').textContent = workQueue(work) || '';
   $('work-title').textContent = work.title;
   const fields = [['分类', [work.type, work.status].filter(Boolean).join(' · ')],
+    ['背景', [work.region, work.period, work.basis].filter(Boolean).join(' · ')], ['评分', work.rating], ['相关链接', work.links],
     ['体验记录', experienceText(work)], ['简介', work.synopsis], ['简评', work.notes],
     ['时空标注', work.segments?.map(segment => [segment.start === undefined ? '年代未知' : describe(segment),
       segment.place, segment.description].filter(Boolean).join(' · ')).join('\n')]];
@@ -686,7 +701,7 @@ function hasBody(node) {
   return node.type === 'image' && Boolean(node.attrs?.attachmentId) || Boolean(node.text?.trim()) || node.content?.some(hasBody);
 }
 
-$('new').onclick = attempt(() => screen === 'journal' ? journal.create() : openDraft({ id: crypto.randomUUID(), revision: null }));
+$('new').onclick = attempt(() => screen === 'works' ? workEditor.create() : screen === 'journal' ? journal.create() : openDraft({ id: crypto.randomUUID(), revision: null }));
 $('search').oninput = renderList;
 $('work-search').oninput = renderWorks;
 for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
@@ -801,6 +816,7 @@ for (const button of document.querySelectorAll('[data-page]')) button.onclick = 
   view(page);
 });
 window.chronicleBack = () => {
+  if (workEditor.back()) return true;
   const picker = document.querySelector('.draft-tags[open]');
   if (picker) { picker.close(); return true; }
   if ($('tag-dialog').open) { $('tag-dialog').dispatchEvent(new Event('cancel', { cancelable: true })); return true; }
@@ -827,8 +843,9 @@ window.chronicleBackupResult = ok => {
 };
 function refreshSync() {
   syncState = call('syncStatus');
+  if (screen === 'works') $('new').hidden = !syncState.readonly;
   renderSyncButton();
-  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识和随记均可离线新增、编辑、删除和管理标签，重连后可提交。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '可离线管理作品、笔记与知识关联。知识和随记均可离线新增、编辑、删除和管理标签，重连后可提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
       syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
@@ -839,7 +856,7 @@ function refreshSync() {
   $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 
-const pendingCount = () => journalPending + pendingTags + notes.filter(note => note.queueStatus).length;
+const pendingCount = () => journalPending + pendingTags + works.filter(work => work.queueStatus).length + notes.filter(note => note.queueStatus).length;
 function renderSyncButton() {
   const button = $('sync-quick');
   const count = pendingCount();
@@ -892,7 +909,7 @@ $('sync-quick').onclick = attempt(() => {
 $('sync-back').onclick = attempt(() => { if (!syncBusy) view(page); });
 function beginSync(operation, payload) {
   if (syncBusy) return;
-  if (editor || journal.editing()) throw new Error('请先处理未保存草稿');
+  if (editor || journal.editing() || $('work-dialog').open) throw new Error('请先处理未保存草稿');
   try { call(operation, payload); }
   catch (error) { setSyncFeedback(error.message, 'error'); return; }
   syncBusy = true;
@@ -911,9 +928,10 @@ window.chronicleSyncError = message => {
   refreshSync();
   refreshAfterSync();
   void refreshJournal().catch(report);
-  const uploaded = notes.some(note => note.queueStatus === 'uploaded');
-  const unknown = notes.some(note => note.queueStatus === 'unknown');
-  const detail = uploaded ? '已有知识上传，手机副本尚待更新。' :
+  const pending = notes.concat(works);
+  const uploaded = pending.some(note => note.queueStatus === 'uploaded');
+  const unknown = pending.some(note => note.queueStatus === 'unknown');
+  const detail = uploaded ? '已有资料上传，手机副本尚待更新。' :
     unknown ? '部分提交仍待电脑确认。' : '';
   setSyncFeedback(message + (detail ? ' ' + detail : ''), 'error');
 };
@@ -921,7 +939,7 @@ window.chronicleSyncProgress = message => { setSyncFeedback(message); };
 window.chronicleSyncResult = async result => {
   try {
     if (result === 'ready') {
-      if (editor || journal.editing()) throw new Error('有未保存草稿，无法替换资料');
+      if (editor || journal.editing() || $('work-dialog').open) throw new Error('有未保存草稿，无法替换资料');
       await validateStaged('syncNext');
       call('syncCommit');
     }

@@ -18,7 +18,7 @@ import { startSync } from './server.mjs';
 import { digest } from './snapshot.mjs';
 
 const [address, prefixArg, mode] = process.argv.slice(2);
-assert(mode === undefined || ['--alpha4', '--journal', '--knowledge'].includes(mode));
+assert(mode === undefined || ['--alpha4', '--journal', '--knowledge', '--works'].includes(mode));
 const prefix = Number(prefixArg);
 assert(isIPv4(address) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address));
 assert(Number.isInteger(prefix) && prefix >= 16 && prefix <= 30, 'Pass the physical LAN IPv4 and prefix');
@@ -122,7 +122,49 @@ try {
     const result = JSON.parse(stdout.split(/\r?\n/).find(line => line.startsWith('{')));
     return result;
   }
-  if (mode === '--knowledge') {
+  if (mode === '--works') {
+    await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
+      '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
+    await instrument('space-sync');
+    const web = name => instrument('works-web-' + name, ['-e', 'knowledgeId', 'work:' + ids.work]);
+    const sync = (mode = 'sync') => instrument('knowledge-' + mode, ['-e', 'knowledgeId', 'work:' + ids.work]);
+    const read = () => store.readWorks().find(row => row.id === ids.work);
+    const original = read();
+    assert.equal((await web('edit')).queued, 1);
+    desktop.prepare("UPDATE works SET metadata=json_set(metadata,'$.title','Desktop work','$.region','Desktop region') WHERE id=?").run(ids.work);
+    assert.equal((await sync()).receipt.code, 'work-version-conflict');
+    assert.equal(read().title, 'Desktop work');
+    await web('confirm');
+    fault = 'snapshot';
+    assert.equal((await sync('fail')).status, 'uploaded');
+    fault = undefined;
+    assert.equal((await sync()).queued, 0);
+    assert.equal(read().title, 'Phone work');
+    assert.equal(read().region, 'Desktop region');
+    assert.deepEqual(read().segments, original.segments);
+    assert.deepEqual(read().experience, original.experience);
+    assert.match(JSON.stringify(store.readStructuredDocument('work-note:' + ids.work)), /Work addition/);
+    assert.equal(desktop.prepare('SELECT count(*) AS n FROM document_images WHERE document_id=?').get('work-note:' + ids.work).n, 2);
+    assert.deepEqual(store.syncKnowledgeState(ids.note).links, []);
+    await web('create');
+    assert.equal((await sync()).queued, 0);
+    const added = store.readWorks().filter(row => row.title === 'New work');
+    assert.equal(added.length, 1);
+    assert(added[0].hasNote);
+    assert.deepEqual(store.syncKnowledgeState(ids.note).links, ['work:' + added[0].id]);
+    const unchanged = store.readWorks().filter(row => row.id !== ids.work);
+    await web('unwrite');
+    assert.equal((await sync()).queued, 0);
+    assert(!read().hasNote);
+    await web('delete');
+    assert.equal((await sync()).queued, 0);
+    assert.equal(read(), undefined);
+    assert.deepEqual(store.readWorks(), unchanged);
+    assert.equal(desktop.prepare('SELECT work_id FROM topic_works WHERE original_work_id=?').get(ids.work).work_id, null);
+    assert.equal((await sync()).queued, 0);
+    validatePersonalLibrary(desktop);
+    console.log('Android works QA passed: WebView CRUD, photos, links, conflict, retry, topic placeholder');
+  } else if (mode === '--knowledge') {
     await instrument('space-pair', ['-e', 'address', address, '-e', 'port', String(server.port),
       '-e', 'pin', digest(new X509Certificate(cert).raw), '-e', 'code', server.pair()]);
     await instrument('space-sync');

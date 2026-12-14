@@ -243,7 +243,16 @@ final class Library extends SQLiteOpenHelper {
 
     JSONObject workNote(String id) throws Exception {
         String body = scalar(getReadableDatabase(), "SELECT body FROM documents WHERE work_id = ?", id);
-        return new JSONObject().put("document", body == null ? JSONObject.NULL : new JSONObject(body));
+        return new JSONObject().put("document", body == null ? JSONObject.NULL : new JSONObject(body))
+                .put("assets", documentAssets("work-note:" + id));
+    }
+
+    private JSONObject documentAssets(String key) throws Exception {
+        JSONObject assets = new JSONObject();
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT name, image_id FROM document_images WHERE document_id = ?", new String[]{key})) {
+            while (cursor.moveToNext()) assets.put(cursor.getString(0), cursor.getString(1));
+        }
+        return assets;
     }
 
     JSONObject get(String id) throws Exception {
@@ -260,11 +269,7 @@ final class Library extends SQLiteOpenHelper {
         try (Cursor cursor = db.rawQuery("SELECT tag_id FROM knowledge_tags WHERE knowledge_id = ? ORDER BY position", new String[]{id})) {
             while (cursor.moveToNext()) tags.put(cursor.getString(0));
         }
-        JSONObject assets = new JSONObject();
-        try (Cursor cursor = db.rawQuery("SELECT name, image_id FROM document_images WHERE document_id = ?", new String[]{key})) {
-            while (cursor.moveToNext()) assets.put(cursor.getString(0), cursor.getString(1));
-        }
-        return note.put("tagIds", tags).put("assets", assets);
+        return note.put("tagIds", tags).put("assets", documentAssets(key));
     }
 
     JSONObject tag(JSONObject input) throws Exception {

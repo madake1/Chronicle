@@ -209,13 +209,13 @@ test('desktop stale-state write serializes with phone commit, loss and replay pr
   }
 });
 
-test('paired knowledge edits check both versions at commit, preserve unrelated fields and validate tag impact', async () => {
+test('paired catalog edits recheck versions, attachment ownership and reference impact at commit', async () => {
   const root = await mkdtemp(join(tmpdir(), 'chronicle-knowledge-'));
   const file = join(root, 'library.sqlite');
   const library = randomUUID();
   let db, operations;
   try {
-    const { note, child } = await generateSnapshot(file, { extensions: false });
+    const { note, child, work } = await generateSnapshot(file, { extensions: false });
     db = await openLibrary(file, { mode: 'formal' });
     await enableSyncAuthority(db, { library, backupPath: join(root, 'backup.sqlite'), validate: validatePersonalLibrary });
     const store = personalStore(db);
@@ -235,6 +235,31 @@ test('paired knowledge edits check both versions at commit, preserve unrelated f
       assert.deepEqual((await send('prepare', packed)).receipt, receipt);
       return receipt;
     };
+    const workOp = () => ({ kind: 'work-save', knowledgeId: work, opId: randomUUID(),
+      revision: store.workVersion(work), patch: {}, noteAction: 'keep' });
+    const photo = db.prepare(`SELECT name,image_id AS hash,mime,length(bytes) AS size FROM document_images
+      JOIN images ON images.id=image_id WHERE document_id=?`).get('knowledge:' + note);
+    const forged = envelope({ version: 2, libraryId: library, ...workOp(), noteAction: 'save',
+      document: document('Not attached to this work', [photo]), images: [photo] });
+    const [, prepared] = await operations.route({ method: 'POST', url: '/v2/create-operations/prepare' },
+      'phone', library, () => true, () => forged);
+    assert.deepEqual(prepared.missing, [photo.hash]);
+    assert.equal((await submit({ ...workOp(), patch: { segments: [] } })).code, 'invalid-note');
+    assert.equal((await submit({ ...workOp(), targets: [randomUUID()] })).code, 'work-target-missing');
+    const prior = store.readWorks();
+    const noteRevision = store.readStructuredDocument('work-note:' + work).revision;
+    const removal = await submit({ ...workOp(), kind: 'work-delete' }, () => {
+      db.prepare('INSERT INTO relations VALUES (?,?)').run('knowledge:' + note, 'work-note:' + work);
+    });
+    assert.equal(removal.code, 'work-version-conflict');
+    assert.deepEqual(store.readWorks(), prior);
+    assert.equal((await submit({ ...workOp(), patch: { region: 'Phone region' } })).status, 'committed');
+    assert.deepEqual(store.readWorks(), prior.map(row => row.id === work ? { ...row, region: 'Phone region' } : row));
+    assert.equal(store.readStructuredDocument('work-note:' + work).revision, noteRevision);
+    assert.equal((await submit({ ...workOp(), noteAction: 'delete' })).status, 'committed');
+    assert.deepEqual(store.syncKnowledgeState(note).links, ['work:' + work]);
+    validatePersonalLibrary(db);
+
     const state = () => store.syncKnowledgeState(note);
     const expected = () => ({
       knowledgeId: note, opId: randomUUID(), revision: state().revision,

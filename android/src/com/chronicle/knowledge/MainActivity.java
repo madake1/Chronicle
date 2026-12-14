@@ -150,7 +150,12 @@ public class MainActivity extends Activity {
                                             Library.journalOwner(parts[3]), parts[5]) : null;
                                     yield pending != null ? pending : library.journalImage(parts[3], parts[5]);
                                 }
-                                case "works" -> library.workImage(parts[3], parts[5]);
+                                case "work-review" -> library.workImage(parts[3], parts[5]);
+                                case "works" -> {
+                                    Library.Image pending = lanSync.isReplica() ? outbox.image(lanSync.libraryId(),
+                                            "work:" + parts[3], parts[5]) : null;
+                                    yield pending != null ? pending : library.workImage(parts[3], parts[5]);
+                                }
                                 default -> null;
                             };
                             if (image != null) return new WebResourceResponse(image.mime(), null, 200, "OK",
@@ -202,7 +207,11 @@ public class MainActivity extends Activity {
                             if (lanSync.isReplica()) yield outbox.knowledgeDetail(lanSync.libraryId(), library, id);
                             yield KnowledgeBridge.snapshot(library, id);
                         }
-                        case "workNote" -> library.workNote(input.getString("id"));
+                        case "workNote" -> lanSync.isReplica() ? new WorkBridge(library, outbox, lanSync.libraryId())
+                                .note(input.getString("id")) : library.workNote(input.getString("id"));
+                        case "outboxWorkGet", "outboxWorkBegin", "outboxWorkSave", "outboxWorkDelete",
+                                "outboxWorkUpload", "outboxWorkDiscard", "outboxWorkDrop" ->
+                                new WorkBridge(library, outbox, lanSync.libraryId()).request(operation, input);
                         case "syncStatus" -> lanSync.status();
                         case "syncPair", "syncStart", "syncUpload" -> {
                             if (syncBusy || importing || backingUp) throw new Library.UserError("已有资料操作正在进行");
@@ -300,7 +309,8 @@ public class MainActivity extends Activity {
         var original = value.getJSONArray("notes");
         var notes = new org.json.JSONArray();
         var ids = new java.util.HashSet<String>();
-        for (Outbox.Item pending : outbox.items(lanSync.libraryId())) {
+        var items = outbox.items(lanSync.libraryId());
+        for (Outbox.Item pending : items) {
             if (pending.id().contains(":")) continue;
             JSONObject row = outbox.view(pending);
             row.remove("document");
@@ -313,19 +323,23 @@ public class MainActivity extends Activity {
             JSONObject row = original.getJSONObject(i);
             if (!ids.contains(row.getString("id"))) notes.put(row);
         }
-        return Outbox.projectTags(value.put("notes", notes), outbox.items(lanSync.libraryId()), "knowledge-tag:");
+        WorkBridge.project(value, items);
+        return Outbox.projectTags(value.put("notes", notes), items, "knowledge-tag:");
     }
 
     private JSONObject worksListing() throws Exception {
         var pending = new org.json.JSONArray();
         int journalPending = 0;
+        JSONObject value = new JSONObject().put("works", library.listWorks()).put("notes", pending);
         if (lanSync.isReplica()) {
-            for (Outbox.Item item : outbox.items(lanSync.libraryId())) {
+            var items = outbox.items(lanSync.libraryId());
+            WorkBridge.project(value, items);
+            for (Outbox.Item item : items) {
                 if (item.id().startsWith("journal:") || item.id().startsWith("journal-tag:")) journalPending++;
-                else pending.put(new JSONObject().put("queueStatus", item.status()));
+                else if (!item.id().startsWith("work:")) pending.put(new JSONObject().put("queueStatus", item.status()));
             }
         }
-        return new JSONObject().put("works", library.listWorks()).put("notes", pending).put("journalPending", journalPending);
+        return value.put("journalPending", journalPending);
     }
 
     private void syncMessage(String name, String value) {

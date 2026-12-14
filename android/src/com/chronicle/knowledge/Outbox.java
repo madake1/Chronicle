@@ -19,7 +19,7 @@ import java.util.UUID;
 final class Outbox implements AutoCloseable {
     static final int MAX_BYTES = 32 * 1024 * 1024;
     record Item(String id, String op, String status, String payload, String hash, String receipt) {}
-    enum Entity { KNOWLEDGE, KNOWLEDGE_TAG, JOURNAL, JOURNAL_TAG }
+    enum Entity { WORK, KNOWLEDGE, KNOWLEDGE_TAG, JOURNAL, JOURNAL_TAG }
     enum Action { CREATE, UPDATE, DELETE, CHANGE }
 
     record Operation(Entity entity, Action action, String entityId, String opId,
@@ -35,6 +35,7 @@ final class Outbox implements AutoCloseable {
             } else if (data.getInt("version") == 2) {
                 String kind = data.getString("kind");
                 entity = switch (kind) {
+                    case "work-save", "work-delete" -> Entity.WORK;
                     case "knowledge-tag" -> Entity.KNOWLEDGE_TAG;
                     case "knowledge-update", "knowledge-delete" -> Entity.KNOWLEDGE;
                     case "journal-tag" -> Entity.JOURNAL_TAG;
@@ -43,9 +44,9 @@ final class Outbox implements AutoCloseable {
                 action = switch (kind) {
                     case "journal-tag", "knowledge-tag" -> Action.CHANGE;
                     case "knowledge-update" -> Action.UPDATE;
-                    case "knowledge-delete" -> Action.DELETE;
+                    case "work-delete", "knowledge-delete" -> Action.DELETE;
                     case "journal-delete" -> Action.DELETE;
-                    case "journal-save" -> revision == null ? Action.CREATE : Action.UPDATE;
+                    case "work-save", "journal-save" -> revision == null ? Action.CREATE : Action.UPDATE;
                     default -> throw new Library.UserError("无法识别的待提交操作");
                 };
             } else throw new Library.UserError("无法识别的待提交格式");
@@ -58,7 +59,7 @@ final class Outbox implements AutoCloseable {
             fields.put("version", legacy ? 1 : 2).put("opId", opId)
                     .put("knowledgeId", entityId).put("libraryId", libraryId).put("images", images);
             if (!legacy) {
-                String kind = switch (action) {
+                String kind = entity == Entity.WORK ? (action == Action.DELETE ? "work-delete" : "work-save") : switch (action) {
                     case CHANGE -> entity == Entity.KNOWLEDGE_TAG ? "knowledge-tag" : "journal-tag";
                     case DELETE -> entity == Entity.KNOWLEDGE ? "knowledge-delete" : "journal-delete";
                     case CREATE, UPDATE -> entity == Entity.KNOWLEDGE ? "knowledge-update" : "journal-save";
@@ -147,10 +148,10 @@ final class Outbox implements AutoCloseable {
     }
 
     private void editable(String library, String id) throws Exception {
-        require((id.startsWith("journal:") ? uuid(id.substring(8)) : id.matches("[a-zA-Z0-9_-]{1,100}")) && uuid(library), "待提交资料缺少有效资料库或知识标识");
+        require((id.startsWith("journal:") ? uuid(id.substring(8)) : id.matches("(work:)?[a-zA-Z0-9_-]{1,100}")) && uuid(library), "待提交资料缺少有效资料库或知识标识");
         Item current = find(library, id);
         require(current == null || current.status.equals("draft") || current.status.equals("rejected"),
-                "此知识正在等待服务器确认或同步，原稿已锁定");
+                "此条目正在等待服务器确认或同步，原稿已锁定");
     }
 
     void beginEdit(String library, String id) throws Exception {
@@ -214,10 +215,15 @@ final class Outbox implements AutoCloseable {
         return save(library, input, Entity.JOURNAL, journal, deleting, false);
     }
 
+    JSONObject saveWork(String library, JSONObject input, Library replica, boolean deleting) throws Exception {
+        return save(library, input, Entity.WORK, replica, deleting, false);
+    }
+
     private JSONObject save(String library, JSONObject input, Entity entity, Library replica, boolean deleting, boolean knowledgeEdit) throws Exception {
         String id = input.getString("id");
         boolean journalEntry = entity == Entity.JOURNAL;
-        String entryId = journalEntry ? id.substring("journal:".length()) : id;
+        boolean work = entity == Entity.WORK;
+        String entryId = work ? id.substring(5) : journalEntry ? id.substring("journal:".length()) : id;
         Item previous = find(library, id);
         editable(library, id);
         require(deleting || id.equals(editing), "草稿已关闭");
@@ -233,7 +239,7 @@ final class Outbox implements AutoCloseable {
         boolean moveToTail = false;
         if (!journalEntry && previous == null && knowledgeEdit) {
             require(!knowledgeDetail(library, replica, id).optBoolean("pendingTagRemoval"), SYNC_TAGS);
-        } else if (!journalEntry && previous != null) {
+        } else if (!work && !journalEntry && previous != null) {
             // An earlier draft is part of the impact confirmed for a later tag deletion.
             // Keep its original assignment and position when the user only edits content.
             JSONArray visible = knowledgeDetail(library, replica, id).getJSONArray("tagIds");
@@ -250,7 +256,7 @@ final class Outbox implements AutoCloseable {
         Map<String, String> aliases = new LinkedHashMap<>();
         if (!deleting) collect(document, aliases, 0);
         require(aliases.size() <= 32, "请减少图片数量");
-        if (!journalEntry && !deleting && (!knowledgeEdit || Library.writesKnowledgeBody(input))) {
+        if (!work && !journalEntry && !deleting && (!knowledgeEdit || Library.writesKnowledgeBody(input))) {
             Library.requireKnowledgeBody(document, !aliases.isEmpty());
         }
         JSONArray images = new JSONArray();
@@ -275,7 +281,7 @@ final class Outbox implements AutoCloseable {
                         size = cursor.getInt(1);
                     } else {
                         Library.Image original = journalEntry ? replica.journalImage(entryId, name) :
-                                knowledgeEdit ? replica.image(entryId, name) : null;
+                                work ? replica.workImage(entryId, name) : knowledgeEdit ? replica.image(entryId, name) : null;
                         require(original != null && hash.equals(LanSync.hash(original.bytes())), "附件不属于当前条目");
                         mime = original.mime();
                         size = original.bytes().length;
@@ -286,11 +292,14 @@ final class Outbox implements AutoCloseable {
             if (hashes.add(hash)) total += size;
             images.put(new JSONObject().put("name", name).put("hash", hash).put("mime", mime).put("size", size));
         }
-        require(total <= MAX_BYTES, "每条知识的图片合计不得超过 32 MB");
+        require(total <= MAX_BYTES, "每条资料的图片合计不得超过 32 MB");
         String op = UUID.randomUUID().toString();
         JSONObject fields = new JSONObject().put("title", title).put("tagIds", tags).put("document", document);
         String base = null;
-        if (journalEntry) {
+        if (work) {
+            base = Journal.nullable(input, "base");
+            fields = input.getJSONObject("workFields").put("document", document);
+        } else if (journalEntry) {
             String actual = Library.scalar(replica.getReadableDatabase(), "SELECT revision FROM journal WHERE id = ?", entryId);
             require(java.util.Objects.equals(Journal.nullable(input, "revision"),
                     previous == null ? actual : previous.op), "手记已变更，请重新打开后核对");
@@ -313,7 +322,10 @@ final class Outbox implements AutoCloseable {
         }
         Action action = deleting ? Action.DELETE : base == null ? Action.CREATE : Action.UPDATE;
         String payload = new Operation(entity, action, entryId, op, library, base, fields, images).encode().toString();
-        String hash = LanSync.hash(payload.getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = payload.getBytes(StandardCharsets.UTF_8);
+        // Leave room for the other pending columns in Android's cursor window.
+        require(!work || encoded.length <= 1536 * 1024, "作品内容过长，请缩短简介或笔记");
+        String hash = LanSync.hash(encoded);
         db.beginTransaction();
         try {
             if (moveToTail) db.execSQL("UPDATE pending SET rowid=(SELECT max(rowid)+1 FROM pending) WHERE op=?",
@@ -538,6 +550,9 @@ final class Outbox implements AutoCloseable {
                 // A confirmed snapshot can supersede a committed update or deletion.
                 boolean installed = switch (operation.entity) {
                     case JOURNAL, JOURNAL_TAG, KNOWLEDGE_TAG -> checkedSnapshot;
+                    case WORK -> checkedSnapshot && (operation.action == Action.UPDATE ||
+                            (Library.scalar(current.getReadableDatabase(), "SELECT id FROM works WHERE id=?", operation.entityId) != null)
+                            == (operation.action == Action.CREATE));
                     case KNOWLEDGE -> switch (operation.action) {
                         case CREATE -> Library.scalar(current.getReadableDatabase(),
                                 "SELECT id FROM knowledge WHERE id=?", operation.entityId) != null;
@@ -559,7 +574,7 @@ final class Outbox implements AutoCloseable {
     void delete(String library, String id) throws Exception {
         editable(library, id);
         Item previous = find(library, id);
-        if (previous != null && !id.startsWith("journal:") && previous.status.equals("draft") &&
+        if (previous != null && !id.contains(":") && previous.status.equals("draft") &&
                 Operation.decode(previous).action != Action.DELETE) {
             require(!deletionAfter(library, previous), SYNC_TAGS);
         }

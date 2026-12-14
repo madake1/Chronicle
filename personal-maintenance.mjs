@@ -17,8 +17,9 @@ export function validatePersonalLibrary(db) {
     if (!uuid.test(authority.library_id)) throw new Error('同步资料库身份无效');
     for (const row of db.prepare('SELECT * FROM sync_create_receipts').iterate()) {
       const receipt = JSON.parse(row.receipt);
+      const entityId = receipt.entity === 'work' ? /^[a-zA-Z0-9_-]{1,100}$/ : uuid;
       if (receipt.libraryId !== row.library_id || receipt.opId !== row.op_id || receipt.hash !== row.payload_hash ||
-          !uuid.test(row.op_id) || !uuid.test(receipt.knowledgeId) || !/^[a-f0-9]{64}$/.test(row.payload_hash) ||
+          !uuid.test(row.op_id) || typeof receipt.knowledgeId !== 'string' || !entityId.test(receipt.knowledgeId) || !/^[a-f0-9]{64}$/.test(row.payload_hash) ||
           (receipt.status === 'committed' ? !/^[a-f0-9]{64}$/.test(receipt.revision) : receipt.status !== 'rejected')) {
         throw new Error('同步回执格式无效');
       }

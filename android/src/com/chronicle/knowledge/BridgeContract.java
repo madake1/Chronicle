@@ -33,6 +33,13 @@ final class BridgeContract {
                 if (input.has("parentId")) token(input, "parentId", tagId, true);
                 if (input.has("name")) string(input, "name");
             }
+            case "outboxWorkGet", "outboxWorkBegin", "outboxWorkDrop", "outboxWorkSave", "outboxWorkDelete" -> {
+                token(input, "id", ID, false);
+                if (operation.endsWith("Drop") || operation.endsWith("Save") || operation.endsWith("Delete")) {
+                    token(input, "revision", REVISION + "|" + UUID, operation.endsWith("Save"));
+                    if (input.has("confirmedRevision")) token(input, "confirmedRevision", REVISION, false);
+                }
+            }
             case "journalGet", "journalReview", "journalBegin" -> token(input, "id", UUID, false);
             case "journalSave" -> {
                 token(input, "id", UUID, false);
@@ -47,12 +54,12 @@ final class BridgeContract {
                 string(input, "date");
                 string(input, "title");
             }
-            case "journalUpload", "outboxUpload", "upload" -> {
+            case "outboxWorkUpload", "journalUpload", "outboxUpload", "upload" -> {
                 token(input, "id", operation.equals("journalUpload") ? UUID : ID, false);
                 string(input, "mime");
                 string(input, "data");
             }
-            case "journalDiscard", "outboxDiscard", "discard" -> {
+            case "outboxWorkDiscard", "journalDiscard", "outboxDiscard", "discard" -> {
                 token(input, "id", operation.equals("journalDiscard") ? UUID : ID, false);
                 token(input, "name", Library.IMAGE_NAME, false);
             }
