@@ -28,7 +28,9 @@ final class JournalBridge {
                 !"journal-revision-conflict".equals(new JSONObject(pending.receipt()).optString("code"))) {
             throw new Library.UserError("没有需要核对的手记冲突");
         }
-        return new Journal(library).get(id);
+        Journal snapshot = new Journal(library);
+        // The normal listing overlays pending phone tag edits onto this tree.
+        return snapshot.get(id).put("tags", snapshot.tags());
     }
 
     JSONObject list() throws Exception {

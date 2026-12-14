@@ -1,8 +1,8 @@
 # Chronicle Android
 
-需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。知识库继续使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
+需要 Android 15（API 35）或更新版本。默认进入只读作品库，底部可切换横向个人时间轴和知识库。同步副本中知识仅可新增及编辑、删除未提交的新稿。知识库使用 Tiptap 编辑，支持搜索、层级标签和图片。离线资料保存在应用私有 SQLite。专题数据随快照保留。
 
-alpha.5 在底部导航增加「人生手记」。手记使用独立标签，支持补录日期、富文本和图片。独立本地库可创建、编辑和删除。使用桌面同步副本时，手机离线操作进入 Outbox，重连后通过现有同步按钮提交，并按编辑时的修订值检查冲突。首次同步仍拒绝覆盖非空本地库。 [升级与 LAN 维护](../docs/MAINTENANCE.md#人生手记与版本升级)
+alpha.5 在底部导航增加「随记」。随记使用独立标签，支持补录日期、富文本和图片。独立本地库可创建、编辑和删除。使用桌面同步副本时，手机离线操作进入 Outbox，重连后通过现有同步按钮提交，并按编辑时的修订值检查冲突。首次同步仍拒绝覆盖非空本地库。 [升级与 LAN 维护](../docs/MAINTENANCE.md#随记与版本升级)
 
 ## 构建
 
@@ -20,7 +20,7 @@ npm test
 
 ## 签名、版本和交付
 
-- 固定 applicationId `com.chronicle.knowledge`，当前源码版本 `10.0.0-alpha.5`，versionCode `1000017`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
+- 固定 applicationId `com.chronicle.knowledge`，当前源码版本 `10.0.0-alpha.5`，versionCode `1000022`。后续每个交付包递增 `android/version.json` 的 versionCode。从 alpha 到正式旁载版沿用同一应用 ID 和同一签名。
 - 本首包使用专用 PKCS12 签名密钥。签名库保存在仓库外专用目录，口令使用 Windows 当前账号 DPAPI 封装。持续升级前由维护者备份签名库和可恢复口令到受控保管库。未来如上架应用商店，需要先确定继续使用兼容的应用签名证书或提供明确迁移方案。换签名会影响覆盖升级，保留 APK 和可读备份。
 - 首包证书 SHA-256 为 `a6ec7688302e3a3e99a2237f40e055db9426d4cae2fe0aa8bbefcb462b50d2b7`。alpha.3 候选先留在本地，公开发布另经授权。
 - `android/build.ps1` 从环境变量读取口令并传给签名工具。私钥、口令、SDK 本机配置、合成库与 APK 产物不提交到 Git。
@@ -41,7 +41,7 @@ node android/synthetic-snapshot.mjs "$env:TEMP/chronicle-alpha2-synthetic.sqlite
 2. 在独立空库用系统文件选择器先选损坏文件，再选合成快照。损坏文件应被拒绝；有效快照导入前可取消。确认导入后关闭 Wi-Fi 和蜂窝数据，进入作品库、时间轴和知识库。核对长标题、作品笔记图片、知识标签和双向跳转。
 3. 竖屏在时间轴上左右拖动、缩放、展开同年聚合并点击卡片。核对公元前／后、跨纪元和年代未知。切换返回后检查列表筛选和位置。
 4. 打开知识详情后编辑，测试图片选择、键盘与保存按钮。尝试用底栏或系统返回离开未保存草稿，再保存并强制停止、重开，确认可读。
-5. 从菜单导出合成库备份。在电脑恢复到空目录，核对作品、笔记与附件、知识与标签以及专题引用。原生 instrumentation 待在连接测试机运行。
+5. 从菜单导出合成库备份。在电脑恢复到空目录，核对作品、笔记与附件、知识与标签以及专题引用。以下步骤仅适用于独立测试设备。
 
 ```powershell
 New-Item -ItemType Directory -Path ./isolated-android-restore
@@ -51,7 +51,7 @@ adb install -r <Instrumentation APK>
 adb shell am instrument -w com.chronicle.knowledge.test/com.chronicle.knowledge.LibraryCheck
 ```
 
-手记的 Android 原生与 LAN 回归可在隔离测试包中运行。使用可从测试设备访问的私有 IPv4 与子网前缀。设置 `ANDROID_SERIAL` 可指定测试模拟器或设备。测试包保留在设备上。重复覆盖安装时，用 `CHRONICLE_QA_KEYSTORE` 指向同一份专用测试签名库，并注入 `CHRONICLE_ANDROID_SIGNING_PASSWORD`。首次调试即使用同一份测试签名库可在以后重复运行。
+随记的 Android 原生、独立库 WebView 和配对副本 WebView 冲突核对与 LAN 回归可在隔离测试包中运行。使用可从测试设备访问的私有 IPv4 与子网前缀。设置 `ANDROID_SERIAL` 可指定测试模拟器或设备。测试包保留在设备上。重复覆盖安装时，用 `CHRONICLE_QA_KEYSTORE` 指向同一份专用测试签名库，并注入 `CHRONICLE_ANDROID_SIGNING_PASSWORD`。首次调试即使用同一份测试签名库可在以后重复运行。
 
 ```powershell
 node sync/android-space-qa.mjs <IPv4> <前缀> --journal

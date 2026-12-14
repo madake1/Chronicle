@@ -20,10 +20,11 @@ final class JournalWebCheck {
 
     JournalWebCheck(Instrumentation instrumentation) { this.instrumentation = instrumentation; }
 
-    void verify() throws Exception {
+    void verify(String lab, String expectedTags) throws Exception {
         var context = instrumentation.getTargetContext();
         if (!LibraryCheck.isIsolatedQa(context)) throw new AssertionError("requires isolated QA package");
-        Activity activity = instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+        Activity activity = instrumentation.startActivitySync(new Intent(context,
+                lab == null ? MainActivity.class : ReplicaCheckActivity.class).putExtra("lab", lab)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
             instrumentation.runOnMainSync(() -> web = (WebView) ((android.view.ViewGroup)
@@ -31,6 +32,10 @@ final class JournalWebCheck {
             await("Boolean(document.querySelector('[data-page=journal]')?.onclick)");
             evaluate("document.querySelector('[data-page=journal]').click()");
             await("!document.querySelector('#new').disabled");
+            if (lab != null) {
+                verifyConflict(expectedTags);
+                return;
+            }
             evaluate("document.querySelector('[data-action=filter]').click(); document.querySelector('#filter-manage-tags').click()");
             evaluate("document.querySelector('#new-root-tag').click()");
             String tagName = "QA " + java.util.UUID.randomUUID();
@@ -69,6 +74,24 @@ final class JournalWebCheck {
         } finally {
             instrumentation.runOnMainSync(activity::finish);
         }
+    }
+
+    private void verifyConflict(String expectedTags) throws Exception {
+        await("document.querySelector('.journal-results').textContent.includes('Edited offline')");
+        evaluate("[...document.querySelectorAll('.journal-results button')].find(b => b.textContent.includes('Edited offline')).click()");
+        await("!document.querySelector('.journal-reader').hidden");
+        evaluate("document.querySelector('#edit').click()");
+        await("!document.querySelector('.journal-draft').hidden && !document.querySelector('.journal-conflict').hidden");
+        evaluate("document.querySelector('[data-action=review-version]').click()");
+        await("!document.querySelector('.journal-conflict-version').hidden");
+        await("document.querySelector('.journal-conflict-version h3').textContent === 'Desktop revision'");
+        await("document.querySelector('.journal-conflict-version .meta').textContent === '1988-02-29'");
+        await("document.querySelector('.review-tags').textContent === " + JSONObject.quote("电脑端标签：" + expectedTags));
+        await("document.querySelector('.journal-conflict-version img')?.naturalWidth > 0");
+        evaluate("document.querySelector('#save').click()");
+        await("document.querySelector('.journal-conflict-status').textContent.includes('请先查看并确认') && !document.querySelector('.journal-draft').hidden");
+        evaluate("document.querySelector('[data-action=confirm-version]').click(); document.querySelector('#save').click()");
+        await("!document.querySelector('.journal-reader').hidden && document.querySelector('.journal-reader h2').textContent === 'Edited offline'");
     }
 
     private void addImage(String encoded) throws Exception {

@@ -244,10 +244,11 @@ final class Outbox implements AutoCloseable {
                     previous == null ? actual : previous.op), "手记已变更，请重新打开后核对");
             base = previous == null ? actual : Operation.decode(previous).expectedRevision;
             String confirmed = Journal.nullable(input, "confirmedRevision");
+            boolean conflict = previous != null && previous.status.equals("rejected") && previous.receipt != null &&
+                    "journal-revision-conflict".equals(new JSONObject(previous.receipt).optString("code"));
+            if (!deleting && conflict) require(confirmed != null, "请先核对电脑端随记");
             if (confirmed != null) {
-                require(!deleting && previous != null && previous.status.equals("rejected") && previous.receipt != null &&
-                        "journal-revision-conflict".equals(new JSONObject(previous.receipt).optString("code")) &&
-                        confirmed.equals(actual), "确认的电脑端手记已变更，请重新核对");
+                require(!deleting && conflict && confirmed.equals(actual), "确认的电脑端随记已变更，请重新核对");
                 base = confirmed;
             }
             if (deleting && base == null) {

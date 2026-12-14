@@ -34,6 +34,7 @@ const command = (exe, args, env = process.env) => run(exe, args, { env, timeout:
 const device = process.env.ANDROID_SERIAL ? ['-s', process.env.ANDROID_SERIAL] : ['-d'];
 const usb = (...args) => command(adb, [...device, ...args]);
 assert.equal((await usb('get-state')).stdout.trim(), 'device');
+assert.equal((await usb('shell', 'am', 'get-current-user')).stdout.trim(), '0', 'Owner user required');
 const signingStore = process.env.CHRONICLE_QA_KEYSTORE;
 
 const root = await mkdtemp(join(tmpdir(), 'chronicle-space-qa-'));
@@ -59,7 +60,7 @@ try {
   const apkDir = join(apkRoot, build);
   const apk = (await readdir(apkDir)).find(name => name.includes('-diskqa-') && name.endsWith('.apk'));
   assert(apk, 'Isolated APK missing');
-  assert.match((await usb('install', '-r', '--no-incremental', join(apkDir, apk))).stdout, /Success/);
+  assert.match((await usb('install', '--user', '0', '-r', '--no-incremental', join(apkDir, apk))).stdout, /Success/);
 
   const ids = await generateSnapshot(source, { extensions: false });
   desktop = await openLibrary(source, { mode: 'formal' });
@@ -158,6 +159,23 @@ try {
     assert.equal(conflicted.entry.title, 'Desktop revision');
     assert.equal((await instrument('journal-confirm', args)).status, 'draft');
     assert.equal((await instrument('journal-sync', args)).entry.title, 'Edited offline');
+    // Use the real editor on the paired replica. A pending rename must not leak into the preview.
+    assert.equal((await instrument('journal-edit', args)).status, 'draft');
+    const child = journal.changeTag(null, { name: 'Desktop child', parentId: first.entry.tagIds[0] });
+    desktop.prepare('UPDATE journal_entry_tags SET tag_id=? WHERE entry_id=?').run(child.id, id);
+    const revise = desktop.prepare("UPDATE journal SET title='Desktop revision', revision=lower(hex(randomblob(32))) WHERE id=?");
+    revise.run(id);
+    assert.equal((await instrument('journal-sync', args)).receipt.code, 'journal-revision-conflict');
+    assert.equal((await instrument('journal-web-confirm', args)).status, 'draft');
+    // A later desktop change invalidates the user's confirmation.
+    desktop.prepare('DELETE FROM journal_entry_tags WHERE entry_id=?').run(id);
+    revise.run(id);
+    assert.equal((await instrument('journal-sync', args)).receipt.code, 'journal-revision-conflict');
+    assert.equal(journal.get(id).title, 'Desktop revision');
+    assert.equal((await instrument('journal-web-confirm', args)).status, 'draft');
+    assert.equal((await instrument('journal-sync', args)).status, 'cleared');
+    assert.equal(journal.get(id).title, 'Edited offline');
+    assert.deepEqual(journal.get(id).tagIds, first.entry.tagIds);
     assert.equal((await instrument('journal-delete', args)).status, 'draft');
     desktop.prepare("UPDATE journal SET title='Desktop revision after delete', revision=lower(hex(randomblob(32))) WHERE id=?").run(id);
     const staleDelete = await instrument('journal-sync', args);
@@ -170,6 +188,15 @@ try {
     assert.equal(removed.entry, undefined);
     assert.equal(journal.get(id), null);
     assert.equal((await instrument('journal-sync', args)).status, 'cleared');
+    const deletedId = randomUUID(), deletedArgs = ['-e', 'knowledgeId', deletedId];
+    journal.write(deletedId, { title: 'To remove', date: '1999-01-01', tagIds: [],
+      document: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Draft' }] }] } }, randomBytes(32).toString('hex'), new Date().toISOString());
+    await instrument('journal-sync', deletedArgs);
+    assert.equal((await instrument('journal-edit', deletedArgs)).status, 'draft');
+    journal.remove(deletedId);
+    assert.equal((await instrument('journal-sync', deletedArgs)).receipt.code, 'journal-revision-conflict');
+    assert.equal((await instrument('journal-review-deleted', deletedArgs)).status, 'rejected');
+    assert.equal(journal.get(deletedId), null);
     assert.equal(uploads, 1);
     validatePersonalLibrary(desktop);
     console.log('Android journal QA passed: standalone backup, offline tags and CRUD, images, lost receipt, revision conflict and repeat sync');

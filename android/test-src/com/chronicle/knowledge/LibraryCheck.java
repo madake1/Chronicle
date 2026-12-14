@@ -24,7 +24,7 @@ public final class LibraryCheck extends Instrumentation {
         Bundle output = new Bundle();
         try {
             if (arguments != null && arguments.containsKey("webCase")) {
-                new JournalWebCheck(this).verify();
+                new JournalWebCheck(this).verify(null, null);
                 output.putString("stream", "\nChronicle real WebView contract checks passed\n");
             } else if (arguments != null && arguments.containsKey("lanCase")) {
                 output.putString("stream", "\n" + verifyLan() + "\n");
@@ -164,6 +164,30 @@ public final class LibraryCheck extends Instrumentation {
         String owner = Library.journalOwner(id);
         try (Outbox outbox = new Outbox(context); Library old = sync.openActive()) {
             Journal journal = new Journal(old);
+            if (operation.equals("journal-review-deleted")) {
+                JournalBridge bridge = new JournalBridge(old, outbox, sync);
+                JSONObject input = new JSONObject().put("id", id);
+                Outbox.Item before = outbox.find(libraryId, owner);
+                try {
+                    bridge.review(input);
+                    throw new AssertionError("deleted desktop entry was reviewable");
+                } catch (Library.UserError expected) {}
+                check(bridge.get(input).getString("title").equals("Edited offline") &&
+                        before.hash().equals(outbox.find(libraryId, owner).hash()), "deleted desktop entry preserves phone draft");
+            }
+            if (operation.equals("journal-web-confirm")) {
+                JSONObject snapshot = journal.get(id);
+                JSONArray ids = snapshot.getJSONArray("tagIds");
+                if (ids.length() > 0) {
+                    outbox.queueTag(libraryId, new JSONObject().put("id", ids.getString(0))
+                            .put("name", "Pending phone name"), journal.tags());
+                }
+                new JournalWebCheck(this).verify(arguments.getString("lab"),
+                        ids.length() == 0 ? "无标签" : "Synthetic journal tag / Desktop child");
+                Outbox.Item saved = outbox.find(libraryId, owner);
+                check(snapshot.getString("revision").equals(Outbox.Operation.decode(saved).expectedRevision()),
+                        "confirmed revision must match preview");
+            }
             if (operation.equals("journal-create")) {
                 JSONObject tag = outbox.queueTag(libraryId, new JSONObject().put("id", JSONObject.NULL)
                         .put("name", "Synthetic journal tag").put("parentId", JSONObject.NULL), journal.list().getJSONArray("tags"));
@@ -187,7 +211,12 @@ public final class LibraryCheck extends Instrumentation {
                 if (operation.equals("journal-confirm")) {
                     JSONObject reviewed = new JournalBridge(old, outbox, sync).review(new JSONObject().put("id", id));
                     check(reviewed.getString("title").equals("Desktop revision"), "user sees the desktop revision");
-                    entry.put("revision", previous.op()).put("confirmedRevision", "0".repeat(64));
+                    entry.put("revision", previous.op());
+                    try {
+                        outbox.saveJournal(libraryId, entry, old, false);
+                        throw new AssertionError("unconfirmed revision accepted");
+                    } catch (Library.UserError expected) {}
+                    entry.put("confirmedRevision", "0".repeat(64));
                     try {
                         outbox.saveJournal(libraryId, entry, old, false);
                         throw new AssertionError("unseen revision accepted");

@@ -98,7 +98,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
         <p>电脑端随记已变更，你的草稿仍保留。</p>
         <button type="button" data-action="review-version">查看电脑端版本</button>
         <div class="journal-conflict-version" hidden>
-          <h3></h3><p class="meta"></p><article class="note-preview"></article>
+          <h3></h3><p class="meta"></p><p class="review-tags"></p><article class="note-preview"></article>
           <button type="button" data-action="confirm-version">已核对，允许覆盖此版本</button>
         </div>
         <p class="journal-conflict-status" role="status"></p>
@@ -149,6 +149,11 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     try { await action(); } catch (error) { status.textContent = error.message; }
     finally { busy = false; }
   };
+  const tagPath = (row, index) => {
+    const names = [row.name];
+    for (let tag = index.get(row.parentId); tag; tag = index.get(tag.parentId)) names.unshift(tag.name);
+    return { path: names.join(' / '), depth: names.length - 1 };
+  };
   const withPaths = rows => {
     const index = new Map(rows.map(row => [row.id, row]));
     const descendants = new Map(rows.map(row => [row.id, new Set()]));
@@ -156,9 +161,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       for (let tag = index.get(id); tag; tag = index.get(tag.parentId)) descendants.get(tag.id).add(note.id);
     }
     return rows.map(row => {
-      const names = [row.name];
-      for (let tag = index.get(row.parentId); tag; tag = index.get(tag.parentId)) names.unshift(tag.name);
-      return { ...row, path: names.join(' / '), depth: names.length - 1, count: descendants.get(row.id).size,
+      const { path, depth } = tagPath(row, index);
+      return { ...row, path, depth, count: descendants.get(row.id).size,
         directCount: notes.filter(note => note.tagIds.includes(row.id)).length };
     }).sort((a, b) => a.path.localeCompare(b.path, 'zh-CN') || a.id.localeCompare(b.id));
   };
@@ -327,11 +331,15 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       conflictVersion.hidden = true;
       conflictStatus.textContent = '';
       try {
-        reviewed = await api.review(current.id);
-        conflictVersion.querySelector('h3').textContent = label(reviewed);
-        conflictVersion.querySelector('.meta').textContent = reviewed.date;
-        conflictVersion.querySelector('article').innerHTML = render(reviewed,
+        const snapshot = await api.review(current.id);
+        const tree = new Map(snapshot.tags.map(tag => [tag.id, tag]));
+        const paths = snapshot.tagIds.map(id => tagPath(tree.get(id), tree).path);
+        conflictVersion.querySelector('.review-tags').textContent = '电脑端标签：' + (paths.join('、') || '无标签');
+        conflictVersion.querySelector('h3').textContent = label(snapshot);
+        conflictVersion.querySelector('.meta').textContent = snapshot.date;
+        conflictVersion.querySelector('article').innerHTML = render(snapshot,
           name => api.reviewAssets(current.id) + '/' + name);
+        reviewed = snapshot;
         conflictVersion.hidden = false;
       } catch (error) {
         conflictStatus.textContent = error.message;

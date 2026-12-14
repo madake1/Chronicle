@@ -2,6 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="Chronicle Space QA" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name="com.chronicle.knowledge.MainActivity" android:exported="false"/>
+        <activity android:name="com.chronicle.knowledge.ReplicaCheckActivity" android:exported="false"/>
     </application>
     <instrumentation android:name="com.chronicle.knowledge.LibraryCheck" android:targetPackage="com.chronicle.knowledge.spaceqa"/>
 </manifest>
