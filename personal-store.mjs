@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, validateImage } from './note-files.mjs';
 import { documentFormatVersion } from './personal-document.mjs';
 import { validatePersonalDocument } from './personal-document-schema.mjs';
@@ -193,6 +193,89 @@ export function personalStore(db) {
     writeDocument(owner, { knowledge: knowledgeId }, document, revision);
   }
 
+  function syncKnowledgeState(id) {
+    const row = get('SELECT metadata, revision FROM knowledge k JOIN documents d ON d.knowledge_id=k.id WHERE k.id=?', id);
+    if (!row) return null;
+    const owner = knowledgeDocument(id);
+    const links = all('SELECT first,second FROM relations WHERE first=? OR second=?', owner, owner)
+      .map(pair => pair.first === owner ? pair.second : pair.first);
+    const references = all('SELECT topic_id,article_id,id FROM article_blocks WHERE knowledge_id=? ORDER BY topic_id,article_id,id', id)
+      .map(row => [row.topic_id, row.article_id, row.id]);
+    return { ...parse(row), revision: row.revision, tagIds: assignedTags(id), links, references };
+  }
+
+  function assignedTags(id) {
+    return all('SELECT tag_id FROM knowledge_tags WHERE knowledge_id=? ORDER BY position', id).map(row => row.tag_id);
+  }
+
+  function replaceTags(id, tags) {
+    run('DELETE FROM knowledge_tags WHERE knowledge_id=?', id);
+    tags.forEach((tag, position) => run('INSERT INTO knowledge_tags VALUES (?, ?, ?)', id, tag, position));
+  }
+
+  function updateSyncKnowledge({ knowledgeId: id, changes, title, tagIds, document, images }, revision, at, staged) {
+    if (!db.isTransaction) throw new Error('Knowledge update requires an authority transaction');
+    const metadata = parse(get('SELECT metadata FROM knowledge WHERE id=?', id));
+    if (changes.includes('title')) metadata.title = title.trim();
+    if (changes.includes('tagIds')) replaceTags(id, tagIds);
+    if (changes.includes('document')) {
+      const owner = knowledgeDocument(id);
+      const aliases = new Map(images.map(image => [image.name, image.hash]));
+      const { root } = validatePersonalDocument(document, name => aliases.get(name));
+      run('UPDATE documents SET body=?, revision=? WHERE id=?', JSON.stringify(root.toJSON()), revision, owner);
+      run('DELETE FROM document_images WHERE document_id=?', owner);
+      for (const { name, hash, mime } of images) {
+        if (staged.has(hash)) run('INSERT OR IGNORE INTO images VALUES (?,?,?)', hash, mime, staged.get(hash));
+        run('INSERT INTO document_images (document_id,name,image_id) VALUES (?,?,?)', owner, name, hash);
+      }
+      collectUnreferencedImages(db, Date.now(), false);
+    }
+    metadata.updatedAt = at;
+    run('UPDATE knowledge SET metadata=? WHERE id=?', JSON.stringify(metadata), id);
+  }
+
+  function removeSyncKnowledge(id) {
+    if (!db.isTransaction) throw new Error('Knowledge deletion requires an authority transaction');
+    run('DELETE FROM draft_images WHERE owner_key=?', knowledgeDocument(id));
+    // article_blocks.knowledge_id uses ON DELETE SET NULL, retaining position, hint and original ID.
+    run('DELETE FROM knowledge WHERE id=?', id);
+    collectUnreferencedImages(db, Date.now(), false);
+  }
+
+  function checkSyncTag(id, { before, after, impact }) {
+    const current = get('SELECT name,parent_id FROM tags WHERE id=?', id);
+    if (current ? current.name !== before?.name || current.parent_id !== before.parentId : before !== null) return false;
+    const siblings = parent => all('SELECT name FROM tags WHERE parent_id IS ? AND id<>?', parent, id).map(row => row.name);
+    if (after) {
+      for (let parent = after.parentId; parent !== null;) {
+        const row = get('SELECT parent_id FROM tags WHERE id=?', parent);
+        if (!row || parent === id) return false;
+        parent = row.parent_id;
+      }
+      return !siblings(after.parentId).includes(after.name.trim());
+    }
+    const children = all('SELECT id,name FROM tags WHERE parent_id=? ORDER BY id', id).map(row => [row.id, row.name]);
+    const names = new Set(siblings(before.parentId));
+    if (children.some(([, name]) => names.has(name))) return false;
+    const affected = all('SELECT knowledge_id FROM knowledge_tags WHERE tag_id=? ORDER BY knowledge_id', id).map(row => row.knowledge_id);
+    return createHash('sha256').update(JSON.stringify([children, affected])).digest('hex') === impact;
+  }
+
+  function writeSyncTag(id, { before, after }, at) {
+    if (!db.isTransaction) throw new Error('Tag change requires an authority transaction');
+    if (after) {
+      run('INSERT INTO tags VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name',
+        id, after.parentId, after.name.trim());
+      return;
+    }
+    run('UPDATE tags SET parent_id=? WHERE parent_id=?', before.parentId, id);
+    for (const { knowledge_id: entry } of all('SELECT knowledge_id FROM knowledge_tags WHERE tag_id=?', id)) {
+      replaceTags(entry, [...new Set(assignedTags(entry).flatMap(tag => tag === id ? before.parentId ?? [] : tag))]);
+      run("UPDATE knowledge SET metadata=json_set(metadata,'$.updatedAt',?) WHERE id=?", at, entry);
+    }
+    run('DELETE FROM tags WHERE id=?', id);
+  }
+
   function readTopics({ bodies = false, overviews = false } = {}) {
     return all('SELECT * FROM topics ORDER BY position').map(row => {
       const overview = overviews || bodies ? readStructuredDocument(overviewDocument(row.id)) : null;
@@ -266,6 +349,7 @@ export function personalStore(db) {
 
   return {
     upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
+    syncKnowledgeState, updateSyncKnowledge, removeSyncKnowledge, checkSyncTag, writeSyncTag,
     readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };

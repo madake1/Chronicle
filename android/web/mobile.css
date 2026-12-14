@@ -107,6 +107,10 @@ body.editing main { scroll-padding-top:3.5rem }
 }
 .note-preview pre { max-width:100%; overflow:auto }
 .note-preview img { max-width:100%; height:auto }
+#knowledge-conflict { margin:.5rem 0; padding:.8rem; background:var(--panel); border:1px solid var(--line); border-radius:.65rem; overflow-wrap:anywhere }
+#knowledge-conflict p { margin:.4rem 0 }
+#knowledge-version article { max-height:40dvh; overflow:auto; margin:.7rem 0 }
+#knowledge-review-status,#knowledge-tag-rejections { color:var(--warning) }
 .draft-tag-button {
   display:flex; align-items:center; justify-content:center; max-width:36%; min-width:0;
   background:var(--soft); color:var(--accent); border-color:transparent; font-size:.9rem; white-space:nowrap;

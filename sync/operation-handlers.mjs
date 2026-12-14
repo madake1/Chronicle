@@ -1,4 +1,5 @@
 import { validatePersonalDocument } from '../personal-document-schema.mjs';
+import { knowledgeMetadataVersion } from '../knowledge.mjs';
 import { journalStore, validJournalDate } from '../journal.mjs';
 import { digest, spec } from './snapshot.mjs';
 
@@ -11,7 +12,9 @@ const types = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif'
 export function decodeOperation({ payload, hash }) {
   if (typeof payload !== 'string' || !sha.test(hash) || digest(payload) !== hash) return null;
   const value = JSON.parse(payload);
-  if (![value?.opId, value?.knowledgeId, value?.libraryId].every(id => typeof id === 'string' && uuid.test(id))) return null;
+  const entityPattern = value?.version === 2 && value.kind?.startsWith('knowledge-') ? /^[a-zA-Z0-9_-]{1,100}$/ : uuid;
+  if (typeof value?.knowledgeId !== 'string' || !entityPattern.test(value.knowledgeId)) return null;
+  if (![value?.opId, value?.libraryId].every(id => typeof id === 'string' && uuid.test(id))) return null;
   let entity, action, expectedRevision = null;
   if (value.version === 1 && value.kind === undefined) {
     entity = 'knowledge';
@@ -19,6 +22,16 @@ export function decodeOperation({ payload, hash }) {
   } else if (value.version === 2 && (value.revision === null || typeof value.revision === 'string' && sha.test(value.revision))) {
     expectedRevision = value.revision;
     switch (value.kind) {
+      case 'knowledge-update':
+      case 'knowledge-delete':
+        if (!expectedRevision || !sha.test(value.metadataVersion)) return null;
+        entity = 'knowledge';
+        action = value.kind === 'knowledge-update' ? 'update' : 'delete';
+        break;
+      case 'knowledge-tag':
+        entity = 'knowledgeTag';
+        action = 'change';
+        break;
       case 'journal-save':
         entity = 'journal';
         action = expectedRevision === null ? 'create' : 'update';
@@ -84,6 +97,15 @@ export function operationHandlers(db, store) {
       store.insertSyncKnowledge(payload, revision, at, staged);
     },
   };
+  function checkKnowledge({ entityId, expectedRevision, payload, action }) {
+    const current = store.syncKnowledgeState(entityId);
+    if (!current || expectedRevision !== current.revision ||
+        knowledgeMetadataVersion(current, current.links) !== payload.metadataVersion ||
+        (action === 'delete' && digest(JSON.stringify(current.references)) !== payload.impact)) {
+      return reject('knowledge-version-conflict');
+    }
+    if (action === 'update' && payload.changes.includes('tagIds')) return missing(payload.tagIds, id => tag.get(id));
+  }
   const writeJournal = {
     images: ({ payload }) => validJournalDate(payload.date) ? documentImages(payload, false) : null,
     check: ({ payload, entityId, expectedRevision }) => missing(payload.tagIds, journal.hasTag) ??
@@ -104,6 +126,38 @@ export function operationHandlers(db, store) {
   const noReuse = () => new Set();
   return {
     'knowledge:create': knowledge,
+    'knowledge:update': {
+      images: ({ payload }) => Array.isArray(payload.changes) && payload.changes.length > 0 &&
+        payload.changes.every(key => ['title', 'tagIds', 'document'].includes(key)) ? documentImages(payload, false) : null,
+      check: checkKnowledge,
+      reusable({ entityId, images }) {
+        const owned = new Map(db.prepare('SELECT name,image_id FROM document_images WHERE document_id=?')
+          .all('knowledge:' + entityId).map(row => [row.name, row.image_id]));
+        return new Set(images.filter(image => owned.get(image.name) === image.hash).map(image => image.hash));
+      },
+      write({ payload, expectedRevision }, revision, at, staged) {
+        store.updateSyncKnowledge(payload, revision, at, staged);
+        return { status: 'committed', revision: payload.changes.includes('document') ? revision : expectedRevision, at };
+      },
+    },
+    'knowledge:delete': {
+      images: ({ payload }) => sha.test(payload.impact) && payload.images?.length === 0 ? noImages() : null,
+      reusable: noReuse, check: checkKnowledge,
+      write({ entityId }) { store.removeSyncKnowledge(entityId); },
+    },
+    'knowledgeTag:change': {
+      images({ entityId, payload: { before, after, images, impact } }) {
+        const valid = row => row === null || row?.id === entityId && typeof row.name === 'string' &&
+          row.name.trim() && row.name.length <= 100 && (row.parentId === null ||
+            typeof row.parentId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(row.parentId));
+        return images?.length === 0 && valid(before) && valid(after) && (after || before && sha.test(impact)) ? noImages() : null;
+      },
+      reusable: noReuse,
+      check({ entityId, payload }) {
+        if (!store.checkSyncTag(entityId, payload)) return reject('knowledge-tag-conflict');
+      },
+      write({ entityId, payload }, revision, at) { store.writeSyncTag(entityId, payload, at); },
+    },
     'journal:create': writeJournal,
     'journal:update': writeJournal,
     'journal:delete': {

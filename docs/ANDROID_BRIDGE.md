@@ -1,12 +1,12 @@
 # Android 资料契约与 LAN 操作
 
-Android 的 WebView 只读还原当前 SQLite 副本。独立本地库写入私有 SQLite。配对副本可将已经开放的写操作保存到私有 Outbox。知识仍只支持新增，随记支持新增、编辑、删除及独立标签管理。作品、作品笔记和知识标签的同步写权限保持关闭。
+Android 的 WebView 只读还原当前 SQLite 副本。独立本地库写入私有 SQLite。配对副本可将已经开放的写操作保存到私有 Outbox。知识与随记支持新增、编辑、删除及各自的标签管理。作品和作品笔记的同步写权限保持关闭。
 
 ## WebView 与原生入口
 
 | 操作 | 请求 | 校验与结果 |
 | --- | --- | --- |
-| 知识：`get`、`save`、`delete`、`outbox*` | 现有知识 ID 保持兼容；新 Outbox 条目及操作使用 UUID。独立库正文修订用 64 位十六进制，新键入草稿的修订为 null。 | 同步副本读取已导入内容或可操作的新增草稿。保存和取消维持现有权限与同步互斥。 |
+| 知识：`get`、`save`、`delete`、`outbox*` | 现有知识 ID 保持兼容；新 Outbox 条目及操作使用 UUID。独立库正文修订用 64 位十六进制，新键入草稿的修订为 null。 | 同步副本读取已导入内容，优先展示同 ID 的手机稿。保存和取消维持现有权限与同步互斥。 |
 | 随记：`journalGet`、`journalBegin`、`journalSave`、`journalDelete` | `id` 是随记 UUID。保存需要 `title`、日期、`tagIds`、Tiptap JSON，以及 null / 快照修订 / Outbox 操作 UUID 中适用的一种。 | 只读快照与手机草稿分开。删除时核对条目当前修订；待同步删除可按原操作 ID 取消。 |
 | 随记标签：`journalTag` | 类型为 create / update / delete。创建使用 null，兼容旧页面传来的空字符串；更新及删除必须提供已有 UUID。父级为空表示顶级。 | 预处理归一化后交给独立随记标签树或对应 Outbox。跨层共享测试向量见 `android/bridge-contract-vectors.json`。 |
 | 随记冲突：`journalReview`、`journalSave.confirmedRevision` | 预览从同一已核验副本读取条目和原始标签树 `tags`，按 `tagIds` 顺序显示路径或「无标签」，排除手机待同步的标签变化。确认后，提交用户所见的准确 revision。若电脑副本中的条目已删除，无法用这个动作覆盖。 | 只有处于版本冲突拒绝状态的原稿可确认覆盖。确认的版本和本地副本不一致时，拒绝并保留原稿；若电脑之后又修改，权威端会再次拒绝已过期的提交。 |
@@ -25,4 +25,15 @@ Android 的 WebView 只读还原当前 SQLite 副本。独立本地库写入私�
 
 本次保持 SQLite schema 4、LAN protocol 2、Outbox schema 2，保留 `/v2/create-operations/`、`knowledgeId` 线字段和历史回执。知识新增载荷 1 和随记载荷 2 都在边界映射为内部实体、动作、实体 ID、操作 ID、库 ID、预期修订和附件清单。历史序列和哈希直接重试，不改写冻结操作。更旧的客户端仍由现有协议校验拒绝。
 
-下一步建议先处理知识正文和元数据的行级写入口：分别核对正文 revision 与 metadataVersion，只更新用户修改的字段，保留作品关联、专题和时空标注。删除须同时核对正文修订、展示引用影响并保留专题失效占位。之后单独验证知识标签、作品及作品笔记的权限边界和版本契约。当前桌面知识全量标签/关系写入及删除时的正文修订检查留作后续任务。
+## 知识修改与标签
+
+沿用协议 2 和原表。能力响应增加可选 `knowledgeCrud: true`。旧电脑缺少此标记时，Android 在冻结新类型操作前停止并提示升级，旧版新增仍使用原格式。每次提交均在 prepare 和权威事务 commit 复核业务前提。旧操作的载荷、哈希和回执不改写。
+
+| Bridge 与 v2 载荷 | 保存前提与权威写入 |
+| --- | --- |
+| `outboxUpdate` → `knowledge-update` | 本地 revision 是快照正文修订或上次手机 opId。线上的 revision 始终是所见正文修订，metadataVersion 与桌面一致，涵盖标题、有序标签、排序后的关联键及标注。保留完整手机稿和附件清单，按 changes 中的 title、tagIds、document 逐字段写入。仅改标题或标签不换正文 revision。 |
+| `outboxReview` | 仅读取冲突条目在已核验副本中的内容、图片和标签树。重新保存要求 confirmedRevision 与 confirmedMetadata 都匹配预览。旧确认不能覆盖更新后的条目。 |
+| `outboxDelete` → `knowledge-delete` | 已有待提交操作时只按原 opId 撤销。删除已同步条目要求双版本及 impact 匹配。impact 是按专题、文章、块 ID 排序的引用三元组数组的 SHA-256。外键将有效知识引用置空，保留原始 ID、提示和位置。 |
+| `knowledgeTag` → `knowledge-tag` | 知识、随记使用独立键和表。按离线操作顺序核对 before/after、上级、循环与同级重名。删除另核对直接子标签 ID/名称和直接归类知识 ID 的摘要，按桌面规则提升、去重。拒绝后可通过 outboxClearKnowledgeTags 清除失败的标签操作。 |
+
+只有匹配库、操作、实体和冻结哈希的成功回执才能进入 uploaded。原新增按已核验副本中的实体存在确认，修改与标签要求回执后的快照安装或相同摘要确认，删除还要求记录已不存在。下载失败保留队列。权威端的修改入口不调用桌面全量 writeKnowledge，不重写作品关联、标注和专题。

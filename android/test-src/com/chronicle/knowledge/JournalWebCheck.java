@@ -21,6 +21,10 @@ final class JournalWebCheck {
     JournalWebCheck(Instrumentation instrumentation) { this.instrumentation = instrumentation; }
 
     void verify(String lab, String expectedTags) throws Exception {
+        run(lab, expectedTags, null);
+    }
+
+    void run(String lab, String expectedTags, String knowledgeCase) throws Exception {
         var context = instrumentation.getTargetContext();
         if (!LibraryCheck.isIsolatedQa(context)) throw new AssertionError("requires isolated QA package");
         Activity activity = instrumentation.startActivitySync(new Intent(context,
@@ -30,6 +34,10 @@ final class JournalWebCheck {
             instrumentation.runOnMainSync(() -> web = (WebView) ((android.view.ViewGroup)
                     ((android.view.ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0)).getChildAt(0));
             await("Boolean(document.querySelector('[data-page=journal]')?.onclick)");
+            if (knowledgeCase != null) {
+                verifyKnowledge(knowledgeCase);
+                return;
+            }
             evaluate("document.querySelector('[data-page=journal]').click()");
             await("!document.querySelector('#new').disabled");
             if (lab != null) {
@@ -76,6 +84,56 @@ final class JournalWebCheck {
         }
     }
 
+    private void verifyKnowledge(String operation) throws Exception {
+        evaluate("window.q = selector => document.querySelector(selector); q('[data-page=catalog]').click()");
+        await("Boolean(q('#notes button'))");
+        if (operation.equals("knowledge-web-edit")) {
+            evaluate("q('#knowledge-filter').click(); q('#filter-manage-tags').click(); q('#new-root-tag').click()");
+            evaluate("q('.tag-management-form input').value='QA knowledge'; q('.tag-management-form').requestSubmit()");
+            await("q('#tag-management-selection').textContent === 'QA knowledge'");
+            evaluate("q('#tag-management-close').click(); q('#search').value='可搜索'; q('#search').dispatchEvent(new Event('input'))");
+            await("q('#notes').textContent.includes('合成专题')");
+        }
+        evaluate("q('#notes button').click()");
+        await("!q('#reader').hidden && !q('#reader-actions').hidden");
+        if (operation.equals("knowledge-web-delete")) {
+            evaluate("window.confirm = message => {window.promptText=message; return true}; q('#remove').click()");
+            await("q('#reader').hidden && Boolean(window.promptText)");
+            return;
+        }
+        evaluate("q('#edit').click()");
+        await("Boolean(q('#editor .tiptap')) && q('#editor img')?.naturalWidth > 0");
+        switch (operation) {
+            case "knowledge-web-edit" -> {
+                evaluate("window.md=[...document.querySelectorAll('#draft-tools button')].find(b=>b.textContent==='Markdown 源码'); md.click()");
+                await("!q('#editor .rich-source').hidden && q('#editor .rich-source').value.includes('可搜索')");
+                evaluate("md.click(); q('#title').value='Phone edit'; q('#draft .draft-tag-button').click()");
+                evaluate("q('#tags input:checked').click(); q('#draft .draft-tags header button:first-child').click()");
+                await("q('#draft .draft-tag-button').textContent.includes('合成子级')");
+                evaluate("q('#draft .draft-tag-button').click()");
+                evaluate("[...document.querySelectorAll('#tags label')].find(row => row.textContent.includes('QA knowledge')).click()");
+                evaluate("q('#draft .draft-tags header button:last-child').click()");
+                evaluate("(() => {const body=q('#editor .tiptap');body.focus();getSelection().collapse(body,body.childNodes.length);" +
+                        "document.execCommand('insertParagraph'); document.execCommand('insertText',false,'Phone addition')})()");
+                await("q('#editor .tiptap').textContent.includes('Phone addition')");
+                addImage(SECOND_PNG, "#draft");
+                await("q('#editor .tiptap').textContent.includes('Phone addition') && document.querySelectorAll('#editor .tiptap img[name]').length===2");
+            }
+            case "knowledge-web-title" -> evaluate("q('#title').value='Title only'");
+            case "knowledge-web-confirm" -> {
+                evaluate("q('#review-knowledge').click()");
+                await("!q('#knowledge-version').hidden && q('#knowledge-version h3').textContent==='Desktop edit' && " +
+                        "q('#knowledge-version .meta').textContent.includes('合成上级') && q('#knowledge-version img')?.naturalWidth>0");
+                evaluate("q('#save').click()");
+                await("!q('#draft').hidden && q('#knowledge-review-status').textContent.includes('请先查看')");
+                evaluate("q('#confirm-knowledge').click()");
+            }
+            default -> throw new AssertionError(operation);
+        }
+        evaluate("q('#save').click()");
+        await("!q('#reader').hidden && q('#read-queue').textContent==='待同步'");
+    }
+
     private void verifyConflict(String expectedTags) throws Exception {
         await("document.querySelector('.journal-results').textContent.includes('Edited offline')");
         evaluate("[...document.querySelectorAll('.journal-results button')].find(b => b.textContent.includes('Edited offline')).click()");
@@ -94,7 +152,9 @@ final class JournalWebCheck {
         await("!document.querySelector('.journal-reader').hidden && document.querySelector('.journal-reader h2').textContent === 'Edited offline'");
     }
 
-    private void addImage(String encoded) throws Exception {
+    private void addImage(String encoded) throws Exception { addImage(encoded, ".journal-draft"); }
+
+    private void addImage(String encoded, String selector) throws Exception {
         evaluate("""
                 (() => {
                   const image = new File([Uint8Array.from(atob(BYTES), char => char.charCodeAt(0))], 'test.png', {type:'image/png'});
@@ -104,7 +164,7 @@ final class JournalWebCheck {
                   field.files = selection.files;
                   field.dispatchEvent(new Event('change'));
                 })()
-                """.replace("BYTES", JSONObject.quote(encoded)));
+                """.replace(".journal-draft", selector).replace("BYTES", JSONObject.quote(encoded)));
     }
 
     private String evaluate(String script) throws Exception {
@@ -125,7 +185,7 @@ final class JournalWebCheck {
             Thread.sleep(100);
         } while (android.os.SystemClock.elapsedRealtime() < deadline);
         throw new AssertionError("WebView condition failed: " + condition + " / " +
-                evaluate("JSON.stringify({status:document.querySelector('.journal-status')?.textContent, " +
-                        "editor:document.querySelector('.journal-editor .tiptap')?.innerHTML})"));
+                evaluate("JSON.stringify({error:document.querySelector('#status')?.textContent,status:document.querySelector('.journal-status')?.textContent, " +
+                        "editor:document.querySelector('#editor .tiptap, .journal-editor .tiptap')?.innerHTML})"));
     }
 }

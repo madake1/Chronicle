@@ -13,7 +13,7 @@ import { renderPersonalDocument, validatePersonalDocument } from '../personal-do
 import { personalStore } from '../personal-store.mjs';
 import { layoutTimeline } from '../public/timeline-layout.mjs';
 import { formatYear } from '../public/chronology.mjs';
-import { journalTagInput } from './web/bridge.mjs';
+import { tagInput } from './web/bridge.mjs';
 import { mobileTimelineRows } from './web/timeline.mjs';
 import { generateSnapshot } from './synthetic-snapshot.mjs';
 import { filterKnowledge, filterWorks, matchesText, tagRoot } from './web/catalog.mjs';
@@ -23,8 +23,8 @@ const execute = promisify(execFile);
 test('journal tag bridge distinguishes creation from an existing entity', async () => {
   const fixture = new URL('./bridge-contract-vectors.json', import.meta.url);
   for (const { method, id, input, nativeId, invalid } of JSON.parse(await readFile(fixture, 'utf8'))) {
-    if (invalid) assert.throws(() => journalTagInput(id, method, input));
-    else assert.deepEqual(journalTagInput(id, method, input), {
+    if (invalid) assert.throws(() => tagInput(id, method, input));
+    else assert.deepEqual(tagInput(id, method, input), {
       ...input, action: { POST: 'create', PUT: 'update', DELETE: 'delete' }[method], id: nativeId, deleted: method === 'DELETE',
     });
   }

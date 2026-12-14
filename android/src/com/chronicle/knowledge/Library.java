@@ -189,12 +189,7 @@ final class Library extends SQLiteOpenHelper {
                 notes.put(note.put("id", cursor.getString(0)).put("text", plain.toString().trim()));
             }
         }
-        JSONArray tags = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT id, parent_id, name FROM tags ORDER BY name, id", null)) {
-            while (cursor.moveToNext()) tags.put(new JSONObject().put("id", cursor.getString(0))
-                    .put("parentId", cursor.isNull(1) ? JSONObject.NULL : cursor.getString(1))
-                    .put("name", cursor.getString(2)));
-        }
+        JSONArray tags = knowledgeTags();
         Map<String, JSONArray> selections = new LinkedHashMap<>();
         try (Cursor cursor = db.rawQuery("SELECT knowledge_id, tag_id FROM knowledge_tags ORDER BY position", null)) {
             while (cursor.moveToNext()) selections.computeIfAbsent(cursor.getString(0), ignored -> new JSONArray()).put(cursor.getString(1));
@@ -203,6 +198,22 @@ final class Library extends SQLiteOpenHelper {
             JSONObject note = notes.getJSONObject(index);
             note.put("tagIds", selections.getOrDefault(note.getString("id"), new JSONArray()));
         }
+        return catalog(notes, tags);
+    }
+
+    JSONArray knowledgeTags() throws Exception {
+        SQLiteDatabase db = getReadableDatabase();
+        JSONArray tags = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT id, parent_id, name FROM tags ORDER BY name, id", null)) {
+            while (cursor.moveToNext()) tags.put(new JSONObject().put("id", cursor.getString(0))
+                    .put("parentId", cursor.isNull(1) ? JSONObject.NULL : cursor.getString(1))
+                    .put("name", cursor.getString(2)));
+        }
+        return tags;
+    }
+
+    private JSONObject catalog(JSONArray notes, JSONArray tags) throws Exception {
+        SQLiteDatabase db = getReadableDatabase();
         JSONArray relations = new JSONArray();
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {
             while (cursor.moveToNext()) relations.put(new JSONArray().put(cursor.getString(0)).put(cursor.getString(1)));
@@ -386,6 +397,9 @@ final class Library extends SQLiteOpenHelper {
         String key = owner(id);
         return transaction(db -> {
             checkRevision(db, key, input.getString("revision"));
+            JSONObject current = KnowledgeBridge.snapshot(this, id);
+            require(current.getString("metadataVersion").equals(input.getString("metadataVersion")) &&
+                    current.getString("impact").equals(input.getString("impact")), "知识或引用已变更，请重新确认删除");
             db.execSQL("DELETE FROM knowledge WHERE id = ?", new Object[]{id});
             db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
             return new JSONObject();

@@ -1,4 +1,5 @@
-import { call, journalTagInput } from './bridge.mjs';
+import { call, tagInput } from './bridge.mjs';
+import { tagsWithPaths, tagPath } from '../../public/tag-manager.mjs';
 import { mountJournal } from '../../public/journal-ui.mjs';
 import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
@@ -11,6 +12,8 @@ const status = $('status');
 const report = error => { status.textContent = error.message; };
 let notes = [];
 let tags = [];
+let pendingTags = 0, rejectedTagActions = [], tagManager;
+let reviewedKnowledge, confirmedKnowledge;
 let topics = [];
 let tagIndex = new Map();
 let memberships = new Map();
@@ -57,6 +60,7 @@ const journal = mountJournal($('journal'), {
   onChange: () => void refreshJournal().catch(report),
   mobile: {
     bind: bindDraftTools,
+    bindTagManager(manager) { tagManager = manager; },
     show(pane, note, actions) {
       if (screen !== 'journal') return;
       if (journalPane !== pane) {
@@ -118,7 +122,7 @@ const journal = mountJournal($('journal'), {
     remove: ({ id, revision, title, date, queueStatus, kind }) =>
       call('journalDelete', { id, revision, title, date, queueStatus, kind }),
     clearTags: () => call('journalClearTags'),
-    tag: (id, method, input) => call('journalTag', journalTagInput(id, method, input)),
+    tag: (id, method, input) => call('journalTag', tagInput(id, method, input)),
     review: id => call('journalReview', { id }),
     reviewAssets: id => '/api/journal-review/' + id + '/assets',
     discard: (id, name) => call('journalDiscard', { id, name }),
@@ -150,12 +154,15 @@ function view(name) {
   $('remove').textContent = '删除';
   $('sync-quick').hidden = !Object.hasOwn(pages, name);
   $('back').hidden = name !== 'reader' && name !== 'draft';
-  $('reader-actions').hidden = name !== 'reader' || Boolean(syncState.readonly && !editablePending(current));
+  $('reader-actions').hidden = name !== 'reader' || Boolean(current?.queueStatus && !editablePending(current));
+  if (name === 'reader' && current.kind === 'knowledge-delete') {
+    $('edit').hidden = true;
+    $('remove').textContent = '撤销删除';
+  } else if (name === 'reader' && current.kind === 'knowledge-update') $('remove').textContent = '放弃修改';
   $('draft-actions').hidden = name !== 'draft';
   $('import').hidden = Boolean(syncState.readonly);
   if (name === 'journal') { journal.showList(); void refreshJournal().catch(report); }
   $('backup-outbox').hidden = !syncState.readonly;
-  $('tag-create').hidden = Boolean(syncState.readonly);
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
   $('page-title').textContent = name === 'draft' ? (current.revision ? '编辑知识' : '新增知识') :
@@ -179,7 +186,9 @@ function attempt(action) {
 const label = note => note.title || '无标题知识';
 const assetPath = id => '/api/knowledge/' + id + '/assets';
 const editablePending = note => ['draft', 'rejected'].includes(note?.queueStatus);
-const queueLabel = note => ({
+const queueLabel = note => note.kind === 'knowledge-delete' ?
+  ({ draft: '待同步删除，可撤销', rejected: '删除未生效，请撤销后重新核对', unknown: '删除等待确认', uploaded: '已删除，等待更新副本' })[note.queueStatus] :
+  note.receipt?.code === 'knowledge-version-conflict' ? '电脑端已变更，请编辑并核对版本' : ({
   draft: '待同步', unknown: '等待电脑确认', uploaded: '已上传，待更新副本',
   rejected: note.receipt?.code === 'missing-tags' ? '标签已失效，请重新选择' : '提交被拒绝，请核对原稿',
 })[note.queueStatus];
@@ -216,9 +225,12 @@ function ensureCatalog() {
 
 function refresh() {
   let topicReferences;
-  ({ notes, tags, works, relations, topics = [], topicReferences = [] } = call('list'));
+  ({ notes, tags, works, relations, topics = [], topicReferences = [], pendingTags = 0, rejectedTagActions = [] } = call('list'));
+  $('knowledge-tag-rejections').hidden = !rejectedTagActions.length;
+  $('knowledge-tag-rejections').textContent = rejectedTagActions.length + ' 条标签操作被拒绝，核对处理';
   catalogLoaded = true;
   tagIndex = new Map(tags.map(tag => [tag.id, tag]));
+  for (const id of knowledgeFilters.tags) if (id && !tagIndex.has(id)) knowledgeFilters.tags.delete(id);
   const topicIndex = new Map(topics.map(topic => [topic.id, topic]));
   memberships = new Map();
   for (const [topicId, id] of topicReferences) {
@@ -460,7 +472,7 @@ function openFilters(name) {
   filterPage = name;
   filterDialog.returnValue = 'cancel';
   const fields = $('filter-fields');
-  $('filter-manage-tags').hidden = name !== 'journal';
+  $('filter-manage-tags').hidden = name === 'works';
   if (name === 'works') {
     const types = [...new Set(works.map(work => work.type).filter(Boolean))].sort();
     fields.replaceChildren(el('h3', '作品类型'),
@@ -489,7 +501,21 @@ filterDialog.onclose = () => {
   else renderList();
   content.scrollTop = 0;
 };
-$('filter-manage-tags').onclick = () => { filterDialog.close('cancel'); journal.manageTags(); };
+function changeKnowledgeTag(id, method, input) {
+  const result = call('knowledgeTag', tagInput(id, method, input));
+  refresh();
+  return result;
+}
+$('filter-manage-tags').onclick = () => {
+  filterDialog.close('cancel');
+  if (filterPage === 'journal') journal.manageTags();
+  else tagManager.open({ paths: () => tagsWithPaths(tags, notes), changeTag: changeKnowledgeTag });
+};
+$('knowledge-tag-rejections').onclick = attempt(() => {
+  if (!confirm(rejectedTagActions.join('、') + ' 未能写入电脑。清除失败操作并按电脑端标签重新核对？知识原稿会保留。')) return;
+  call('outboxClearKnowledgeTags');
+  refresh();
+});
 $('knowledge-filter').onclick = () => openFilters('catalog');
 $('work-filter').onclick = () => openFilters('works');
 $('knowledge-sort').onchange = () => { renderList(); content.scrollTop = 0; };
@@ -609,7 +635,11 @@ function bindDraftTools(section) {
 const knowledgeDraftTools = bindDraftTools($('draft'));
 
 function openDraft(note) {
-  if (syncBusy || syncState.readonly && note.revision && !editablePending(note)) throw new Error('同步副本或等待确认的知识只读');
+  if (syncBusy || note.queueStatus && !editablePending(note) || note.kind === 'knowledge-delete') throw new Error('请先等待同步确认或撤销删除');
+  reviewedKnowledge = confirmedKnowledge = undefined;
+  $('knowledge-conflict').hidden = note.receipt?.code !== 'knowledge-version-conflict';
+  $('knowledge-version').hidden = true;
+  $('knowledge-review-status').textContent = '';
   positions.set(screen, content.scrollTop);
   positions.delete('draft');
   current = note;
@@ -668,8 +698,15 @@ $('edit').onclick = attempt(() => screen === 'journal' ? journal.edit() : openDr
 $('cancel').onclick = attempt(() => screen === 'journal' ? journal.cancel() : closeDraft());
 $('remove').onclick = attempt(() => {
   if (screen === 'journal') return journal.remove();
-  if (!confirm('删除这条知识？')) return;
-  call(syncState.readonly ? 'outboxDelete' : 'delete', { id: current.id, revision: current.revision });
+  if (syncBusy) throw new Error('请等待同步完成');
+  const prompt = current.kind === 'knowledge-delete' ? '撤销这次删除，重新查看电脑副本？' :
+    current.kind === 'knowledge-update' ? '放弃手机上的修改并恢复电脑副本？' :
+    current.queueStatus ? '删除这条未提交的手机稿？' :
+    '删除这条知识？将移除 ' + current.linkCount + ' 条关联，' + current.referenceCount +
+      ' 处专题引用将保留失效占位。' + (syncState.readonly ? '同步前可撤销。' : '删除后无法撤销。');
+  if (!confirm(prompt)) return;
+  call(syncState.readonly ? 'outboxDelete' : 'delete', { id: current.id, revision: current.revision,
+    metadataVersion: current.metadataVersion, impact: current.impact });
   refresh();
   backDetail();
 });
@@ -680,23 +717,60 @@ $('image').onchange = attempt(async () => {
 });
 $('tag-add').onclick = attempt(() => {
   const values = selected();
-  const tag = call('tag', { name: $('tag-name').value, parentId: $('tag-parent').value || null });
-  refresh();
+  const tag = changeKnowledgeTag(null, 'POST', { name: $('tag-name').value, parentId: $('tag-parent').value || null });
   renderTags([...values, tag.id]);
   knowledgeDraftTools.updateTags();
   $('tag-name').value = '';
 });
+$('review-knowledge').onclick = attempt(() => {
+  reviewedKnowledge = confirmedKnowledge = undefined;
+  $('knowledge-version').hidden = true;
+  $('knowledge-review-status').textContent = '';
+  let snapshot;
+  try { snapshot = call('outboxReview', { id: current.id }); }
+  catch (error) { $('knowledge-review-status').textContent = error.message + '。手机原稿仍保留。'; return; }
+  const panel = $('knowledge-version');
+  const tree = new Map(snapshot.tags.map(tag => [tag.id, tag]));
+  const paths = snapshot.tagIds.map(id => tagPath(tree.get(id), tree).path);
+  panel.querySelector('h3').textContent = label(snapshot);
+  panel.querySelector('.meta').textContent = '电脑端标签：' + (paths.join('、') || '无标签');
+  panel.querySelector('article').innerHTML = renderPersonalDocument(snapshot.document,
+    name => '/api/knowledge-review/' + snapshot.id + '/assets/' + name);
+  panel.hidden = false;
+  reviewedKnowledge = snapshot;
+});
+$('knowledge-version').querySelector('article').onclick = event => { if (event.target.closest('a')) event.preventDefault(); };
+$('confirm-knowledge').onclick = () => {
+  if (!reviewedKnowledge) return;
+  confirmedKnowledge = reviewedKnowledge;
+  $('knowledge-review-status').textContent = '已确认此版本，保存后将排队提交手机上修改的字段。';
+};
 $('save').onclick = attempt(async () => {
   if (screen === 'journal') return journal.submit();
   if (saving) return;
   if (editor.pending()) throw new Error('请等待图片处理完成');
   const draft = draftValue(editor.documentForSave());
-  if (!hasBody(draft.document)) throw new Error('请填写知识正文');
+  if (!hasBody(draft.document) && !current.metadataVersion) throw new Error('请填写知识正文');
   validatePersonalDocument(draft.document, name => granted.get(name));
   saving = $('save').disabled = true;
   editor.setEditable(false);
   try {
-    call(syncState.readonly ? 'outboxSave' : 'save', { ...draft, id: current.id, revision: current.revision });
+    const input = { ...draft, id: current.id, revision: current.revision };
+    if (syncState.readonly && current.metadataVersion) {
+      if (!$('knowledge-conflict').hidden && !confirmedKnowledge) {
+        $('knowledge-review-status').textContent = '请先查看并确认电脑端版本。';
+        $('knowledge-conflict').scrollIntoView({ block: 'center' });
+        return;
+      }
+      const original = JSON.parse(baseline);
+      const changes = new Set(current.changes ?? []);
+      for (const key of ['title', 'document', 'tagIds']) {
+        if (JSON.stringify(original[key]) !== JSON.stringify(draft[key])) changes.add(key);
+      }
+      if (!changes.size) call('outboxClose');
+      else call('outboxUpdate', { ...input, changes: [...changes], metadataVersion: current.metadataVersion,
+        confirmedRevision: confirmedKnowledge?.revision, confirmedMetadata: confirmedKnowledge?.metadataVersion });
+    } else call(syncState.readonly ? 'outboxSave' : 'save', input);
     editor.destroy();
     editor = undefined;
     refresh();
@@ -728,6 +802,7 @@ for (const button of document.querySelectorAll('[data-page]')) button.onclick = 
 window.chronicleBack = () => {
   const picker = document.querySelector('.draft-tags[open]');
   if (picker) { picker.close(); return true; }
+  if ($('tag-dialog').open) { $('tag-dialog').dispatchEvent(new Event('cancel', { cancelable: true })); return true; }
   if (filterDialog.open) { filterDialog.close('cancel'); return true; }
   if (screen === 'sync') {
     if (!syncBusy) view(page);
@@ -752,7 +827,7 @@ window.chronicleBackupResult = ok => {
 function refreshSync() {
   syncState = call('syncStatus');
   renderSyncButton();
-  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识支持离线新增。随记支持离线新增、编辑和删除，重连后可提交。' : '当前为独立本地库。') +
+  $('sync-info').textContent = (syncState.readonly ? '可离线阅读已同步资料。知识和随记均可离线新增、编辑、删除和管理标签，重连后可提交。' : '当前为独立本地库。') +
     (syncState.paired ? ' 电脑已配对。' : ' 尚未配对。') +
     (syncState.last ? ' 上次成功 ' + new Date(syncState.last).toLocaleString() + '。手机发送 ' +
       syncState.upload.toLocaleString() + ' 字节，收到 ' + syncState.download.toLocaleString() + ' 字节，耗时 ' +
@@ -763,7 +838,7 @@ function refreshSync() {
   $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 
-const pendingCount = () => journalPending + notes.filter(note => note.queueStatus).length;
+const pendingCount = () => journalPending + pendingTags + notes.filter(note => note.queueStatus).length;
 function renderSyncButton() {
   const button = $('sync-quick');
   const count = pendingCount();

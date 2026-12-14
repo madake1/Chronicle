@@ -1,3 +1,21 @@
+export const tagPath = (row, index) => {
+  const names = [row.name];
+  for (let tag = index.get(row.parentId); tag; tag = index.get(tag.parentId)) names.unshift(tag.name);
+  return { path: names.join(' / '), depth: names.length - 1 };
+};
+export const tagsWithPaths = (rows, entries) => {
+  const index = new Map(rows.map(row => [row.id, row]));
+  const descendants = new Map(rows.map(row => [row.id, new Set()]));
+  for (const note of entries) for (const id of note.tagIds) {
+    for (let tag = index.get(id); tag; tag = index.get(tag.parentId)) descendants.get(tag.id).add(note.id);
+  }
+  return rows.map(row => {
+    const { path, depth } = tagPath(row, index);
+    return { ...row, path, depth, count: descendants.get(row.id).size,
+      directCount: entries.filter(note => note.tagIds.includes(row.id)).length };
+  }).sort((a, b) => a.path.localeCompare(b.path, 'zh-CN') || a.id.localeCompare(b.id));
+};
+
 function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -12,7 +30,8 @@ function button(text, action, className) {
   return node;
 }
 
-export function createTagManager(dialog, { paths, changeTag, itemLabel = '知识' }) {
+export function createTagManager(dialog, defaults) {
+  let { paths, changeTag, itemLabel = '知识' } = defaults;
   const search = dialog.querySelector('#tag-management-search');
   const editor = dialog.querySelector('#tag-management-editor');
   const tree = dialog.querySelector('#tag-management-tree');
@@ -347,7 +366,12 @@ export function createTagManager(dialog, { paths, changeTag, itemLabel = '知识
     render();
   };
   return {
-    open() {
+    open(options = defaults) {
+      if (options.paths !== paths) {
+        collapsed.clear();
+        selected = null;
+        ({ paths, changeTag, itemLabel = '知识' } = options);
+      }
       search.value = '';
       clearForm();
       dialog.dataset.pane = 'tree';
