@@ -6,6 +6,7 @@ import { constants } from 'node:fs';
 const applicationId = 0x4348524e;
 export const mobileSchemaVersion = 4;
 export const librarySchemaVersion = 4;
+export const catalogId = /^[a-zA-Z0-9_-]{1,100}$/;
 
 export const libraryMigrations = [`
   CREATE TABLE library (

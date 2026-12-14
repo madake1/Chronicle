@@ -1,3 +1,4 @@
+import { catalogId } from '../personal-library.mjs';
 import { validatePersonalDocument } from '../personal-document-schema.mjs';
 import { knowledgeMetadataVersion } from '../knowledge.mjs';
 import { journalStore, validJournalDate } from '../journal.mjs';
@@ -14,7 +15,7 @@ export function decodeOperation({ payload, hash }) {
   if (typeof payload !== 'string' || !sha.test(hash) || digest(payload) !== hash) return null;
   const value = JSON.parse(payload);
   const catalog = value?.version === 2 && /^(knowledge|work)-/.test(value.kind);
-  const entityPattern = catalog ? /^[a-zA-Z0-9_-]{1,100}$/ : uuid;
+  const entityPattern = catalog ? catalogId : uuid;
   if (typeof value?.knowledgeId !== 'string' || !entityPattern.test(value.knowledgeId)) return null;
   if (![value?.opId, value?.libraryId].every(id => typeof id === 'string' && uuid.test(id))) return null;
   let entity, action, expectedRevision = null;
