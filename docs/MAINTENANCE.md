@@ -76,7 +76,7 @@
 
 ## 版本、签名和升级
 
-- V10.1 双端版本为 `10.1.0`，Android versionCode 为 `1000024`。候选包来源以 Windows 根目录 `version.json` 和 APK 内 `assets/build-info.json` 为准。核对两者完整提交一致，另比对交付清单中的 SHA-256。源码归档和候选构建不表示已部署。
+- V10.1 首发双端版本为 `10.1.0`，Android versionCode 为 `1000024`。Android 标签选择修订版为 `10.1.1`（`1000025`），Windows 沿用首发版。候选包来源以 Windows 根目录 `version.json` 和 APK 内 `assets/build-info.json` 为准。分别核对各自交付记录中的完整提交，另比对交付清单中的 SHA-256。源码归档和候选构建不表示已部署。
 - 固定源码提交后，运行 `npm ci` 和 `npm test`。Windows 使用 `scripts/build-portable.ps1 -Ref <SHA>`。Android 用仓库中的 `android/build.ps1` 与原有私有签名，构建环境和参数见源码的 `android/README.md`。用 `Get-FileHash -Algorithm SHA256` 核对包，用 `apksigner verify --print-certs <APK>` 核对 Android 证书。升级须保持应用 ID 和签名，使用更高的 versionCode 做覆盖安装。
 - 升级异常时停服并保留新旧资料、未决操作及日志。禁止旧程序直接打开已升级库。先在隔离位置用升级前快照和对应旧版程序验证恢复。手机不要卸载、清空或强制降级，保留原稿并等待同签名更高版本码的修复包。
 - 第二台 Windows 实机、物理断网、跨电脑迁移尚未验证。家庭电脑正常关机、次日启动后能否继续同步，由用户日常使用核对。隔离验证记录见 [LAN 沿革](LAN_SYNC.md) 和 [alpha.4 验收](LAN_SYNC_ALPHA4_DESIGN.md)。

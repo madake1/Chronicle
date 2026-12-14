@@ -538,7 +538,10 @@ $('work-sort').onchange = () => { renderWorks(); content.scrollTop = 0; };
 const selected = () => [...$('tags').querySelectorAll('input:checked')].map(input => input.value);
 function renderTags(values) {
   const rows = tagRows();
-  $('tag-parent').replaceChildren(new Option('无上级', ''), ...rows.map(tag => new Option(tag.path, tag.id)));
+  if (!rows.length) {
+    $('tags').replaceChildren(el('p', '暂无标签，可在「知识库 → 筛选 → 管理标签」中新建。'));
+    return;
+  }
   $('tags').replaceChildren(...rows.map(tag => {
     const row = document.createElement('label');
     row.style.setProperty('--depth', Math.min(tag.depth, 6));
@@ -596,7 +599,7 @@ function bindDraftTags(section) {
     name.textContent = names.length ? names[0] : '＋ 标签';
     count.textContent = names.length > 1 ? '+' + (names.length - 1) : '';
     heading.textContent = names.length ? '已选 ' + names.length + ' 个标签' : '选择标签';
-    button.setAttribute('aria-label', names.length ? '修改标签，已选' + names.join('、') : '选择标签');
+    button.setAttribute('aria-label', names.length ? '选择标签，已选' + names.join('、') : '选择标签');
   }
   list.addEventListener('change', updateTags);
   return updateTags;
@@ -637,7 +640,6 @@ function bindDraftTools(section) {
     update();
   });
   return {
-    updateTags,
     mount(toolbar) {
       updateTags();
       format.replaceChildren(toolbar);
@@ -662,7 +664,6 @@ function openDraft(note) {
   if (syncState.readonly) call('outboxBegin', { id });
   granted = new Map(Object.entries(note.assets ?? {}));
   $('title').value = note.title ?? '';
-  $('tag-name').value = '';
   renderTags(note.tagIds ?? []);
   view('draft');
   if (note.pendingTagRemoval && !note.queueStatus) report(new Error('标签删除待同步，请先同步标签，再重新打开这条知识。'));
@@ -730,13 +731,6 @@ $('image').onchange = attempt(async () => {
   const files = [...$('image').files];
   $('image').value = '';
   if (editor) await editor.insertFiles(files);
-});
-$('tag-add').onclick = attempt(() => {
-  const values = selected();
-  const tag = changeKnowledgeTag(null, 'POST', { name: $('tag-name').value, parentId: $('tag-parent').value || null });
-  renderTags([...values, tag.id]);
-  knowledgeDraftTools.updateTags();
-  $('tag-name').value = '';
 });
 $('review-knowledge').onclick = attempt(() => {
   reviewedKnowledge = confirmedKnowledge = undefined;
