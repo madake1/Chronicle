@@ -24,4 +24,4 @@ const journal = mountJournal(host, {
     },
   },
 });
-journal.refresh().catch(error => { host.querySelector('.journal-status').textContent = error.message; });
+journal.restoreDesktop().catch(error => { host.querySelector('.journal-status').textContent = error.message; });

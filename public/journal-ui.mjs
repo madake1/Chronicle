@@ -35,6 +35,13 @@ const tagDialog = `  <dialog id="tag-dialog" aria-labelledby="tag-heading" data-
   </dialog>
 `;
 
+function element(tag, text = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
 const label = note => note.title || '无标题随记';
 const stateLabel = note => ({
   draft: '待同步', unknown: '等待电脑确认', uploaded: '已上传，待更新副本',
@@ -68,19 +75,51 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       <div class="list-summary"><span class="journal-summary"></span>
         <select aria-label="随记排序"><option value="date">随记日期</option><option value="updatedAt">最近更新</option></select>
       </div>` : `
-      <div class="knowledge-page-actions search-row">
-        <input type="search" aria-label="搜索随记" placeholder="搜索标题、正文或标签">
-        <select aria-label="按随记标签筛选"></select>
-        <button type="button" data-action="tags">管理标签</button>
-        <button type="button" data-action="new" class="primary">＋ 记录随记</button>
+      <header class="knowledge-page-head">
+        <nav class="knowledge-subnav" aria-label="随记板块">
+          <a class="nav-link" aria-current="page" href="/journal">随记记录</a>
+        </nav>
+        <div class="knowledge-page-actions">
+          <input id="knowledge-search" type="search" aria-label="搜索标题、正文或标签" placeholder="搜索标题、正文或标签">
+          <button type="button" data-action="new" class="primary">＋ 记录随记</button>
+        </div>
+      </header>
+      <div class="knowledge-layout">
+        <aside class="knowledge-index" aria-label="标签索引">
+          <div class="knowledge-actions record-navigation">
+            <button type="button" data-action="all">全部随记</button>
+            <button type="button" data-action="untagged">无标签随记</button>
+          </div>
+          <details id="tag-index" open>
+            <summary>标签索引</summary><div id="tag-tree"></div>
+            <button id="manage-tags" type="button" data-action="tags">管理标签</button>
+          </details>
+        </aside>
+        <section class="knowledge-results" aria-label="随记列表">
+          <div class="knowledge-list-heading"><div>
+            <h1 id="list-heading" tabindex="-1">全部随记</h1><span id="list-count" class="meta" aria-live="polite"></span>
+          </div></div>
+          <div id="knowledge-list" class="journal-results"></div>
+        </section>
       </div>`}
-      <ul class="catalog journal-results"></ul>
+      ${mobile ? '<ul class="catalog journal-results"></ul>' : ''}
     </div>
-    <section class="journal-reader" hidden>
-      ${mobile ? '' : `<div class="journal-actions"><button type="button" data-action="back">返回</button>
-        <button type="button" data-action="edit">编辑</button><button type="button" data-action="delete">删除</button></div>`}
+    ${mobile ? `<section class="journal-reader" hidden>
       <h2></h2><p class="meta"></p><article class="note-preview"></article>
-    </section>
+    </section>` : `<section id="reader" class="journal-reader reader-paper" aria-label="随记详情" hidden>
+      <header class="reader-heading">
+        <div class="reader-title-row">
+          <h2 tabindex="-1"></h2>
+          <div class="reader-actions">
+            <button type="button" data-action="edit">编辑</button>
+            <button type="button" data-action="delete">删除</button>
+          </div>
+        </div>
+        <div class="reader-meta entry-meta"></div>
+      </header>
+      <button type="button" class="reader-collapse" data-action="back" aria-label="收起随记"></button>
+      <article class="note-preview"></article>
+    </section>`}
     <form class="journal-draft" hidden>
       ${mobile ? `
         <div class="mobile-draft-tools">
@@ -89,31 +128,46 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
             <button type="button" class="mobile-draft-toggle" aria-expanded="false" aria-controls="journal-format" hidden>正文格式 ▾</button>
           </div>
           <div id="journal-format" class="mobile-draft-format"></div>
-        </div>` : `
-        <div class="journal-actions"><button type="button" data-action="cancel">取消</button>
-          <button type="submit" class="primary">保存随记</button></div>
-        <label>随记日期 <input type="date" required></label>
-        <label>标题（可选） <input name="title" maxlength="180"></label>`}
-      ${mobile ? `<section class="journal-conflict" hidden>
-        <p>电脑端随记已变更，你的草稿仍保留。</p>
-        <button type="button" data-action="review-version">查看电脑端版本</button>
-        <div class="journal-conflict-version" hidden>
-          <h3></h3><p class="meta"></p><p class="review-tags"></p><article class="note-preview"></article>
-          <button type="button" data-action="confirm-version">已核对，允许覆盖此版本</button>
         </div>
-        <p class="journal-conflict-status" role="status"></p>
-      </section>` : ''}
-      <div class="journal-editor"></div>
-      ${mobile ? '<label>随记日期 <input type="date" required></label>' : ''}
+        <section class="journal-conflict" hidden>
+          <p>电脑端随记已变更，你的草稿仍保留。</p>
+          <button type="button" data-action="review-version">查看电脑端版本</button>
+          <div class="journal-conflict-version" hidden>
+            <h3></h3><p class="meta"></p><p class="review-tags"></p><article class="note-preview"></article>
+            <button type="button" data-action="confirm-version">已核对，允许覆盖此版本</button>
+          </div>
+          <p class="journal-conflict-status" role="status"></p>
+        </section>
+        <div class="journal-editor"></div>
+        <label>随记日期 <input type="date" required></label>
+        <dialog class="draft-tags" aria-label="选择标签"><div class="journal-tag-choices draft-tag-list"></div></dialog>` : `
+        <header class="knowledge-editor-bar">
+          <h1 tabindex="-1"></h1>
+          <div class="note-actions">
+            <button type="button" data-action="cancel">取消</button>
+            <button type="submit" class="primary">保存随记</button>
+          </div>
+        </header>
+        <div class="knowledge-editor-layout">
+          <div class="knowledge-writing">
+            <label class="note-edit-title">标题（可选）<input name="title" maxlength="180"></label>
+            <div class="journal-editor"></div>
+          </div>
+          <fieldset data-note-fields>
+            <label>随记日期 <input type="date" required></label>
+            <details open><summary>标签</summary>
+              <input class="journal-tag-search" type="search" aria-label="搜索标签" placeholder="搜索标签">
+              <div class="knowledge-choices journal-tag-choices"></div>
+            </details>
+          </fieldset>
+        </div>`}
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple>
-      ${mobile ? '<dialog class="draft-tags" aria-label="选择标签"><div class="journal-tag-choices draft-tag-list"></div></dialog>'
-        : '<details><summary>标签</summary><div class="journal-tag-choices"></div></details>'}
     </form>
     <button type="button" data-action="clear-tags" hidden>清除被拒绝的标签操作</button>
     <p class="journal-status" role="status"></p>${tagDialog}`;
   const find = selector => host.querySelector(selector);
   const search = find('input[type=search]');
-  const selection = find('select');
+  const selection = mobile ? find('select') : null;
   const draft = find('form');
   const date = find('input[type=date]');
   const title = find('input[name=title]');
@@ -130,6 +184,109 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   const conflict = find('.journal-conflict');
   const conflictVersion = find('.journal-conflict-version');
   const conflictStatus = find('.journal-conflict-status');
+  const params = mobile ? null : new URL(location.href).searchParams;
+  let selectedTag = params?.get('tag') ?? '';
+  const expandedTags = new Set();
+  if (params) search.value = params.get('q') ?? '';
+
+  function desktopUrl() {
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries({
+      q: search.value.trim(), tag: selectedTag, note: reader.hidden ? null : current?.id,
+    })) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(null, '', url);
+  }
+
+  function placeReader() {
+    results.after(reader);
+    for (const row of results.querySelectorAll('[data-note-id]')) {
+      const active = !reader.hidden && row.dataset.noteId === current?.id;
+      row.classList.toggle('knowledge-row-open', active);
+      const entry = row.querySelector('.knowledge-entry');
+      entry.hidden = active;
+      entry.setAttribute('aria-expanded', String(active));
+      if (active) row.append(reader);
+    }
+  }
+
+  function closeDesktopReader() {
+    const previous = current?.id;
+    show(list);
+    results.querySelector(`[data-note-id="${CSS.escape(previous ?? '')}"] .knowledge-entry`)?.focus();
+  }
+
+  function revealTag() {
+    for (let parent = tags.find(item => item.id === selectedTag)?.parentId; parent;) {
+      expandedTags.add(parent);
+      parent = tags.find(item => item.id === parent)?.parentId;
+    }
+  }
+
+  function browse(tag) {
+    selectedTag = tag;
+    if (!tag) search.value = '';
+    revealTag();
+    draw();
+  }
+
+  function desktopTree(parent = null) {
+    const branch = element('ul');
+    for (const tag of tags.filter(item => item.parentId === parent)) {
+      const item = element('li');
+      const line = element('div', '', 'tag-line');
+      const select = element('button', tag.name, 'tag-filter');
+      select.type = 'button';
+      select.dataset.tagControl = 'select-' + tag.id;
+      select.setAttribute('aria-pressed', String(tag.id === selectedTag));
+      select.append(element('span', tag.count, 'tag-count'));
+      select.onclick = () => browse(tag.id);
+      item.append(line);
+      if (tags.some(child => child.parentId === tag.id)) {
+        const children = desktopTree(tag.id);
+        children.id = 'tag-group-' + tag.id;
+        const toggle = element('button', '', 'tag-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-controls', children.id);
+        const update = () => {
+          const open = expandedTags.has(tag.id);
+          children.hidden = !open;
+          toggle.textContent = open ? '▾' : '▸';
+          toggle.setAttribute('aria-expanded', String(open));
+          toggle.setAttribute('aria-label', (open ? '折叠' : '展开') + tag.name);
+        };
+        toggle.onclick = () => {
+          if (expandedTags.has(tag.id)) expandedTags.delete(tag.id);
+          else expandedTags.add(tag.id);
+          update();
+        };
+        update();
+        line.append(toggle);
+        item.append(children);
+      }
+      line.append(select);
+      branch.append(item);
+    }
+    return branch;
+  }
+
+  function desktopMeta(note, interactive = false) {
+    const items = note.tagIds.flatMap(id => {
+      const tag = tags.find(tag => tag.id === id);
+      if (!tag) return [];
+      const chip = element(interactive ? 'button' : 'span', tag.name, 'knowledge-tag');
+      if (interactive) {
+        chip.type = 'button';
+        chip.onclick = () => browse(id);
+      }
+      return [chip];
+    });
+    const date = element('time', note.date);
+    date.dateTime = note.date;
+    return [...items, date];
+  }
   const readerActions = note => ({
     edit: !['unknown', 'uploaded'].includes(note.queueStatus) && note.kind !== 'journal-delete',
     remove: !['unknown', 'uploaded'].includes(note.queueStatus) &&
@@ -138,6 +295,16 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
 
   const show = pane => {
+    if (!mobile) {
+      list.hidden = pane === draft;
+      draft.hidden = pane !== draft;
+      reader.hidden = pane !== reader;
+      if (pane === draft) draft.querySelector('.knowledge-editor-bar').append(status);
+      else list.querySelector('.knowledge-page-head').after(status);
+      placeReader();
+      desktopUrl();
+      return;
+    }
     for (const section of [list, reader, draft]) section.hidden = section !== pane;
     mobile?.show(pane === draft ? 'draft' : pane === reader ? 'reader' : 'list', current,
       pane === reader ? readerActions(current) : { available });
@@ -174,26 +341,37 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
         [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的随记' : '暂无随记' })]));
       return;
     }
-    const matches = filterJournal(notes, tags, search.value, selection.value);
-    results.replaceChildren(...matches.map(note => {
-      const li = document.createElement('li');
-      const button = document.createElement('button');
+    const matches = filterJournal(notes, tags, search.value, selectedTag);
+    if (!reader.hidden && !matches.some(note => note.id === current?.id)) reader.hidden = true;
+    results.after(reader);
+    const tree = find('#tag-tree');
+    const focusedTag = document.activeElement?.dataset.tagControl;
+    tree.replaceChildren(tags.length ? desktopTree() : element('p', '还没有标签', 'meta'));
+    if (focusedTag) tree.querySelector(`[data-tag-control="${CSS.escape(focusedTag)}"]`)?.focus({ preventScroll: true });
+    control('all').setAttribute('aria-pressed', String(!selectedTag && !search.value.trim()));
+    control('untagged').setAttribute('aria-pressed', String(selectedTag === 'untagged'));
+    find('#list-heading').textContent = selectedTag === 'untagged' ? '无标签随记' :
+      tags.find(tag => tag.id === selectedTag)?.name ?? '全部随记';
+    find('#list-count').textContent = matches.length + ' 条';
+    results.replaceChildren(...(matches.length ? matches.map(note => {
+      const row = element('article', '', 'knowledge-row');
+      row.dataset.noteId = note.id;
+      const button = element('button', '', 'knowledge-entry');
       button.type = 'button';
-      button.textContent = label(note);
-      const detail = document.createElement('small');
-      detail.textContent = [note.date, note.kind === 'journal-delete' ? '删除' : '', stateLabel(note),
-        ...note.tagIds.map(id => tags.find(tag => tag.id === id)?.name)].filter(Boolean).join(' · ');
-      button.append(detail);
-      if (note.text) {
-        const excerpt = document.createElement('small');
-        excerpt.textContent = note.text.replace(/\s+/g, ' ').slice(0, 120);
-        button.append(excerpt);
-      }
+      button.setAttribute('aria-controls', 'reader');
+      const text = element('span', '', 'knowledge-entry-text');
+      text.append(element('strong', note.title || '无标题随记'));
+      if (note.text) text.append(element('span', note.text.replace(/\s+/g, ' ').slice(0, 120), 'knowledge-excerpt'));
+      const footer = element('span', '', 'entry-meta');
+      footer.append(...desktopMeta(note));
+      text.append(footer);
+      button.append(text);
       button.onclick = safe(() => read(note.id));
-      li.append(button);
-      return li;
-    }));
-    if (!matches.length) results.textContent = search.value || selection.value ? '没有匹配的随记' : '暂无随记';
+      row.append(button);
+      return row;
+    }) : [element('p', '没有符合条件的随记', 'meta')]));
+    placeReader();
+    desktopUrl();
   }
 
   async function refresh() {
@@ -205,10 +383,8 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       control('filter').disabled = !available;
       if (!list.hidden) mobile.show('list', current, { available });
     } else {
-      const previous = selection.value;
-      selection.replaceChildren(new Option('全部标签', ''), new Option('无标签', 'untagged'),
-        ...tags.map(tag => new Option(tag.path, tag.id)));
-      if ([...selection.options].some(option => option.value === previous)) selection.value = previous;
+      if (selectedTag !== 'untagged' && !tags.some(tag => tag.id === selectedTag)) selectedTag = '';
+      revealTag();
       control('new').disabled = control('tags').disabled = !available;
     }
     control('clear-tags').hidden = !state.rejectedTags;
@@ -219,21 +395,26 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   }
 
   async function read(id) {
-    current = await api.get(id);
+    const note = await api.get(id);
+    if (!mobile && !filterJournal(notes, tags, search.value, selectedTag).some(note => note.id === id)) {
+      show(list);
+      return;
+    }
+    current = note;
     const actions = readerActions(current);
-    const meta = reader.querySelector('.meta');
+    const meta = reader.querySelector(mobile ? '.meta' : '.reader-meta');
     if (mobile) {
       mobile.readerMeta(meta, current, tags, stateLabel(current));
     } else {
       control('edit').hidden = !actions.edit;
       control('delete').hidden = !actions.remove;
       control('delete').textContent = actions.removeLabel;
-      meta.textContent = [current.date, stateLabel(current),
-        ...current.tagIds.map(id => tags.find(tag => tag.id === id)?.name)].filter(Boolean).join(' · ');
+      meta.replaceChildren(...desktopMeta(current, true));
     }
-    reader.querySelector('h2').textContent = label(current);
+    reader.querySelector('h2').textContent = mobile ? label(current) : current.title || '无标题随记';
     reader.querySelector('article').innerHTML = render(current, name => api.assets(id) + '/' + name);
     show(reader);
+    if (!mobile) reader.querySelector('h2').focus();
   }
   reader.querySelector('article').addEventListener('click', event => {
     if (api.local && event.target.closest('a')) event.preventDefault();
@@ -258,9 +439,13 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       check.value = tag.id;
       check.checked = note.tagIds.includes(tag.id);
       label.style.paddingInlineStart = Math.min(tag.depth, 8) + 'rem';
-      label.append(check, ' ', tag.name);
+      label.append(check, ' ', mobile ? tag.name : tag.path);
       return label;
     }));
+    if (!mobile) {
+      draft.querySelector('h1').textContent = note.revision ? '编辑随记' : '记录随记';
+      draft.querySelector('.journal-tag-search').value = '';
+    }
     show(draft);
     editor = createRichEditor(find('.journal-editor'), {
       assetsUrl: () => api.assets(note.id), markdownImport: false,
@@ -270,11 +455,22 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     editor.setDocument(note.document);
     format?.mount(find('.journal-editor .rich-toolbar'));
     baseline = JSON.stringify(value());
+    if (!mobile) draft.querySelector('h1').focus();
+  }
+  const hasUnsavedChanges = () => Boolean(editor &&
+    (editor.pending() || JSON.stringify(value()) !== baseline));
+  if (!mobile) {
+    list.querySelector('.knowledge-page-head').after(status);
+    window.addEventListener('beforeunload', event => {
+      if (!hasUnsavedChanges()) return;
+      event.preventDefault();
+      event.returnValue = '';
+    });
   }
   async function cancel() {
     if (!editor) return true;
     if (busy) return false;
-    if ((editor.pending() || JSON.stringify(value()) !== baseline) && !confirm('放弃尚未保存的随记？')) return false;
+    if (hasUnsavedChanges() && !confirm('放弃尚未保存的随记？')) return false;
     editor.destroy();
     editor = undefined;
     await api.close?.();
@@ -282,7 +478,19 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     else show(list);
     return true;
   }
-  search.oninput = selection.onchange = draw;
+  search.oninput = draw;
+  if (selection) selection.onchange = draw;
+  else {
+    control('all').onclick = () => browse('');
+    control('untagged').onclick = () => browse('untagged');
+    const tagSearch = draft.querySelector('.journal-tag-search');
+    tagSearch.oninput = () => {
+      const query = tagSearch.value.trim().toLowerCase();
+      for (const choice of draft.querySelectorAll('.journal-tag-choices label')) {
+        choice.hidden = !choice.textContent.toLowerCase().includes(query);
+      }
+    };
+  }
   if (mobile) control('filter').onclick = () => mobile.openFilter(tags);
   else control('tags').onclick = () => manager.open();
   control('clear-tags').onclick = safe(async () => {
@@ -308,7 +516,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
   if (!mobile) {
     control('new').onclick = create;
-    control('back').onclick = () => show(list);
+    control('back').onclick = closeDesktopReader;
     control('edit').onclick = editCurrent;
     control('delete').onclick = remove;
     control('cancel').onclick = () => void cancel().catch(error => { status.textContent = error.message; });
@@ -359,12 +567,18 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
       await api.save({ ...value(), id: current.id, revision: current.revision, confirmedRevision });
       editor.destroy();
       editor = undefined;
+      if (!mobile) show(list);
       await refresh();
       onChange();
       await read(current.id);
     } finally { editor?.setEditable(true); }
   });
-  return { refresh, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(),
+  async function restoreDesktop() {
+    const id = params.get('note');
+    await refresh();
+    if (id) await read(id);
+  }
+  return { refresh, restoreDesktop, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(),
     cancel, submit: () => draft.requestSubmit(), editing: () => Boolean(editor), back() {
     if (dialog.open) {
       dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
