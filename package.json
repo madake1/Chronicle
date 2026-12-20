@@ -23,7 +23,8 @@
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "maplibre-gl": "6.19.0",
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "mermaid": "^13.0.0"
   },
   "devDependencies": {
     "stream-chain": "^4.4.2",

@@ -1,7 +1,15 @@
-import { checkDocument } from './personal-document-schema.mjs';
+import { checkDocument, renderPersonalDocument } from './personal-document-schema.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { documentMarkdownExport, markdownDocument } from './personal-document.mjs';
+
+test('Mermaid previews retain escaped source and leave other code blocks alone', () => {
+  const doc = markdownDocument('~~~Mermaid\ngraph LR\nA --> B\n~~~\n\n~~~js\n<example>\n~~~');
+  assert.equal(renderPersonalDocument(doc),
+    '<chronicle-mermaid><pre><code>graph LR\nA --&gt; B\n</code></pre></chronicle-mermaid>' +
+    '<pre><code>&lt;example&gt;\n</code></pre>');
+  assert.match(documentMarkdownExport(doc), /Mermaid\ngraph LR\nA --> B/);
+});
 
 test('Markdown token conversion retains structure, marks and owner-resolved image identity', () => {
   const name = '12345678-aaaa-bbbb-cccc-123456789012.png';

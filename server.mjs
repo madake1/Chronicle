@@ -58,6 +58,8 @@ const assets = new Map([
   ['/note-dialog.mjs', ['note-dialog.mjs', 'text/javascript']],
   ['/batch-notes.mjs', ['batch-notes.mjs', 'text/javascript']],
   ['/notes.css', ['notes.css', 'text/css']],
+  ['/diagrams.mjs', ['diagrams.mjs', 'text/javascript']],
+  ['/vendor/mermaid.min.js', ['../node_modules/mermaid/dist/mermaid.min.js', 'text/javascript']],
   ['/chronology.mjs', ['chronology.mjs', 'text/javascript']],
   ['/experience.mjs', ['experience.mjs', 'text/javascript']],
   ['/atlas', ['atlas/index.html', 'text/html']],

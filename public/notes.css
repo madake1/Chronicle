@@ -61,6 +61,9 @@
 .note-preview > * { margin: 0 0 .9rem; }
 .note-preview :is(p, h1, h2, h3, h4, h5, h6) { white-space: pre-wrap; }
 .note-preview img { display: block; max-width: 100%; height: auto; }
+chronicle-mermaid { display: block; overflow-x: auto; }
+chronicle-mermaid img { display: block; margin: auto; max-width: 100%; height: auto; }
+:root[data-theme=dark] chronicle-mermaid img { background: white; border-radius: .4rem; }
 .note-preview blockquote { border-left: 3px solid var(--line); padding-left: .8rem; color: var(--muted); }
 :is(.rich-body .tiptap, .note-preview) pre {
   max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal;

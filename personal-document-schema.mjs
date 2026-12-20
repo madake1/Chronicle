@@ -88,7 +88,12 @@ export function renderPersonalDocument(document, imageUrl = () => null) {
       case 'orderedList': html = '<ol' + (Number.isSafeInteger(attrs.start) ? ' start="' + attrs.start + '"' : '') + '>' + html + '</ol>'; break;
       case 'listItem': html = '<li>' + html + '</li>'; break;
       case 'blockquote': html = '<blockquote>' + html + '</blockquote>'; break;
-      case 'codeBlock': html = '<pre><code>' + html + '</code></pre>'; break;
+      case 'codeBlock':
+        html = '<pre><code>' + html + '</code></pre>';
+        if (typeof attrs.language === 'string' && /^mermaid(?:\s|$)/i.test(attrs.language.trim())) {
+          html = '<chronicle-mermaid>' + html + '</chronicle-mermaid>';
+        }
+        break;
       case 'horizontalRule': html = '<hr>'; break;
       case 'hardBreak': html = '<br>'; break;
       case 'softBreak': html = '\n'; break;
