@@ -167,6 +167,8 @@ final class JournalWebCheck {
                 evaluate("window.confirm=()=>true; window.sourceQA=q('#editor .rich-source').value; q('#editor .rich-source').value='  '; q('#save').click()");
                 await("!q('#draft').hidden && q('#status').textContent.includes('请填写知识正文')");
                 evaluate("q('#editor .rich-source').value=sourceQA; md.click(); q('#title').value='Phone edit'; q('#draft .draft-tag-button').click()");
+                await("q('#draft .draft-tags').open && !q('#draft .draft-tags :is(select, textarea, input:not([type=checkbox]))') && " +
+                        "document.querySelectorAll('#draft .draft-tags button').length===2");
                 evaluate("q('#tags input:checked').click(); q('#draft .draft-tags header button:first-child').click()");
                 await("q('#draft .draft-tag-button').textContent.includes('合成子级')");
                 evaluate("q('#draft .draft-tag-button').click()");
