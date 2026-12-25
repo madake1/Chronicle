@@ -52,6 +52,15 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
     });
     const works = await (await request('/api/works')).json();
+    await t.test('已有动漫和漫画时可新增作品，未知类型仍拒绝', async () => {
+      const mixed = ['动漫', '漫画'].map(type => ({ id: type, title: type, type, status: '已完成', segments: [] }));
+      assert.equal((await put('/api/works', [...works, ...mixed])).status, 200);
+      const saved = await (await request('/api/works')).json();
+      const extra = { ...mixed[0], id: 'extra', type: '小说' };
+      assert.equal((await put('/api/works', [...saved, extra])).status, 200);
+      assert.equal((await put('/api/works', [...saved, { ...extra, type: '未知' }])).status, 400);
+      assert.equal((await put('/api/works', works)).status, 200);
+    });
     const id = 'no-date';
     works.push({ id, title: '无年代作品', type: '小说', status: '未开始', segments: [] });
     const experience = { startedOn: '2026-10-02', endedOn: '2026-11-02', durationMinutes: 360 };

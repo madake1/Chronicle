@@ -18,7 +18,7 @@ import { renderPersonalDocument } from './personal-document-schema.mjs';
 import { personalStore, workDocument } from './personal-store.mjs';
 import { join } from 'node:path';
 import { atlasYears } from './atlas-sources.mjs';
-import { experienceError } from './public/experience.mjs';
+import { experienceError, workTypes } from './public/experience.mjs';
 import { asDirectory, configure, createWriteQueue, locateData, lockData, loopback } from './runtime-config.mjs';
 
 const config = configure();
@@ -120,7 +120,7 @@ async function readJson(request, limit) {
 function validWork(work) {
   return work && typeof work.id === 'string' && typeof work.title === 'string' &&
     work.id.length > 0 && work.title.trim().length > 0 &&
-    ['游戏', '小说', '电影', '电视剧', '其他'].includes(work.type) &&
+    workTypes.includes(work.type) &&
     ['未开始', '进行中', '已完成', '已放弃'].includes(work.status) &&
     ['region', 'period', 'basis', 'rating', 'synopsis', 'notes', 'links'].every(key =>
       work[key] === undefined || typeof work[key] === 'string') &&

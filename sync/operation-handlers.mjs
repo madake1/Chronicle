@@ -2,7 +2,7 @@ import { catalogId } from '../personal-library.mjs';
 import { validatePersonalDocument } from '../personal-document-schema.mjs';
 import { knowledgeMetadataVersion } from '../knowledge.mjs';
 import { journalStore, validJournalDate } from '../journal.mjs';
-import { experienceError } from '../public/experience.mjs';
+import { experienceError, workTypes } from '../public/experience.mjs';
 import { digest, spec } from './snapshot.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -96,7 +96,7 @@ function workImages({ action, payload }) {
         !workFields.includes(key) || typeof patch[key] !== 'string')) return null;
   if (action === 'create' && !['title', 'type', 'status'].every(key => Object.hasOwn(patch, key))) return null;
   if (patch.title !== undefined && (!patch.title.trim() || patch.title.length > 180) ||
-      patch.type !== undefined && !['游戏', '小说', '电影', '电视剧', '其他'].includes(patch.type) ||
+      patch.type !== undefined && !workTypes.includes(patch.type) ||
       patch.status !== undefined && !['未开始', '进行中', '已完成', '已放弃'].includes(patch.status) ||
       patch.rating && !/^(?:[0-9](?:\.[05])?|10(?:\.0)?)$/.test(patch.rating)) return null;
   if (!['keep', 'save', 'delete'].includes(noteAction)) return null;

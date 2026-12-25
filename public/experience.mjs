@@ -1,3 +1,5 @@
+export const workTypes = Object.freeze(['游戏', '小说', '电影', '电视剧', '动漫', '漫画', '其他']);
+
 export function isExperienceDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
   const timestamp = Date.parse(value);

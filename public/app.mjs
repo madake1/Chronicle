@@ -2,11 +2,11 @@ import { annotationEditor } from './annotation-editor.mjs';
 import { describe, formatSegmentYears } from './chronology.mjs';
 import { openNote } from './notes.mjs';
 import { openBatchNotes } from './batch-notes.mjs';
-import { experienceError } from './experience.mjs';
+import { experienceError, workTypes } from './experience.mjs';
 import { workKnowledgeSection } from './work-knowledge.mjs';
 
 const $ = id => document.getElementById(id);
-const types = ['游戏', '小说', '电影', '电视剧', '其他'];
+const types = workTypes;
 const statuses = ['未开始', '进行中', '已完成', '已放弃'];
 const state = { works: [], selected: null, ready: false };
 const form = $('edit-form');
