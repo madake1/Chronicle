@@ -426,7 +426,7 @@ async function preview(item) {
     body.innerHTML = note.html;
     jump.href = `/?work=${id}&note=1`;
   } else {
-    const work = (await json('/api/works')).find(work => work.id === item.id);
+    const { work } = await json('/api/works/' + id);
     body.replaceChildren(el('p', [work?.type, work?.region, work?.period].filter(Boolean).join(' · '), 'meta'),
       el('p', work?.synopsis || '暂无作品简介'));
     jump.href = `/?work=${id}`;

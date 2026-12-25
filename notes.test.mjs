@@ -247,8 +247,12 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.deepEqual((await get(base + '?q=' + encodeURIComponent('人文') + '&tag=' + child.id)).notes.map(note => note.id), [a]);
       assert.deepEqual((await get(base + '?q=' + encodeURIComponent('历史材料'))).notes.map(note => note.id), [a]);
       const workLinks = `${base}/works/${id}`;
+      const preview = await get('/api/works/' + id);
       assert.equal((await put(workLinks + '/' + b)).status, 200);
       assert.equal((await put(workLinks + '/' + b)).status, 200);
+      assert.equal((await request('/api/works/' + id, {
+        method: 'DELETE', headers: { 'If-Match': '"' + preview.impact.revision + '"' },
+      })).status, 409);
       const reverse = (await get(workLinks)).related.filter(note => note.id === b);
       assert.equal(reverse.length, 1);
       assert.equal(reverse[0].excerpt, unnamed.excerpt);
@@ -749,6 +753,48 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await put(knowledgePath, { revision: knowledge.revision, document: knowledge.document })).status, 200);
       assert.equal((await put(topicPath, { version: reopened.version, overviewDocument: reopened.overviewDocument })).status, 200);
       assert.equal((await put(articlePath, { version: reopened.version + 1, blocks: blocks(blockPhoto) })).status, 200);
+    });
+    await t.test('单条作品独立保存、版本冲突和删除保护', async () => {
+      const change = (method, id, body, version) => request('/api/works' + (id ? '/' + id : ''), {
+        method, headers: { 'Content-Type': 'application/json', ...(version ? { 'If-Match': version } : {}) },
+        body: JSON.stringify(body),
+      });
+      const create = (id, type) => change('POST', '', { id, title: id, type, status: '未开始', segments: [], hasNote: true });
+      // An unsupported historical type must neither block editing nor be rewritten.
+      const db = new DatabaseSync(join(root, 'data', 'chronicle.sqlite'));
+      try {
+        db.exec(`UPDATE works SET metadata=json_set(metadata,'$.type','历史分类')
+          WHERE position=(SELECT min(position) FROM works);
+          CREATE TRIGGER protect_existing BEFORE UPDATE ON works WHEN OLD.id NOT IN ('comic','anime')
+          BEGIN SELECT RAISE(ABORT,'unrelated work rewritten'); END;`);
+      } finally { db.close(); }
+      const before = await get('/api/works');
+      assert.equal(before[0].type, '历史分类');
+      assert.equal((await create('comic', '漫画')).status, 201);
+      assert.equal((await create('anime', '动漫')).status, 201);
+      assert.equal((await create('comic', '动漫')).status, 409);
+      assert.equal((await create('bad', '无效')).status, 400);
+      const list = await get('/api/works?editor=1');
+      const [a, b] = list.slice(-2);
+      assert.equal(a.work.hasNote, undefined);
+      const update = entry => change('PUT', entry.work.id, { ...entry.work, title: '新版' }, entry.version);
+      assert.equal((await update(a)).status, 200);
+      assert.equal((await update(b)).status, 200);
+      assert.equal((await update(a)).status, 409);
+      assert.equal((await change('PUT', 'comic', a.work)).status, 409);
+      assert.equal((await change('PUT', 'comic', b.work, a.version)).status, 400);
+      const path = '/api/works/comic';
+      const preview = await get(path);
+      const remove = entry => change('DELETE', 'comic', undefined, '"' + entry.impact.revision + '"');
+      assert.equal((await put(path + '/note', { document: fixture('保留笔记'), revision: null })).status, 200);
+      assert.equal((await remove(preview)).status, 409);
+      const edited = await change('PUT', 'comic', { ...preview.work, title: '再次编辑' }, preview.version);
+      assert.equal((await edited.json()).work.hasNote, true);
+      assert.equal(checkDocument((await get(path + '/note')).document).textContent, '保留笔记');
+      assert.equal((await remove(await get(path))).status, 200);
+      assert.equal((await request(path)).status, 404);
+      assert.deepEqual((await get('/api/works')).slice(0, -1), before);
+      assert.equal((await get('/api/works/anime')).work.title, '新版');
     });
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {

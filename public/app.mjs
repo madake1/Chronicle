@@ -173,9 +173,17 @@ function renderDetails(work) {
     actions.append(link);
   }
   actions.append(button('编辑作品', () => openEditor(work)), button('删除作品', async () => {
-    if (!confirm(`删除《${work.title}》？`)) return;
     try {
-      await persist(state.works.filter(item => item.id !== work.id));
+      const response = await fetch('/api/works/' + encodeURIComponent(work.id));
+      const { version, impact, error } = await response.json();
+      if (!response.ok) throw new Error(error);
+      if (version !== versions.get(work.id)) throw new Error('作品已变更，请刷新后核对');
+      const warnings = ['删除《' + work.title + '》？'];
+      if (impact.hasNote) warnings.push('作品笔记将一并删除。');
+      if (impact.relations) warnings.push('将解除 ' + impact.relations + ' 条关联。');
+      if (impact.topics) warnings.push(impact.topics + ' 个专题将保留失效引用。');
+      if (!confirm(warnings.join('\n'))) return;
+      await persist('DELETE', work, '"' + impact.revision + '"');
       state.selected = null;
       notify('作品已删除');
       render();
@@ -197,7 +205,7 @@ function render() {
 
 const storyEditor = annotationEditor($('segment-fields'), $('add-segment'));
 const datedSegments = work => work.segments.filter(segment => segment.start !== undefined);
-let version;
+const versions = new Map();
 
 function openEditor(work) {
   editing = work;
@@ -214,18 +222,26 @@ function openEditor(work) {
   $('editor').showModal();
 }
 
-async function persist(works) {
+async function persist(method, work, version) {
   if (saving) throw new Error('正在保存，请稍候');
   saving = true;
   try {
-    const response = await fetch('/api/works', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'If-Match': version },
-      body: JSON.stringify(works),
-    });
-    if (!response.ok) throw new Error((await response.json()).error);
-    version = response.headers.get('ETag');
-    state.works = works;
+    const path = method === 'POST' ? '/api/works' : '/api/works/' + encodeURIComponent(work.id);
+    const headers = {};
+    if (version) headers['If-Match'] = version;
+    if (method !== 'DELETE') headers['Content-Type'] = 'application/json';
+    const response = await fetch(path, { method, headers,
+      body: method === 'DELETE' ? undefined : JSON.stringify(work) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    if (method === 'DELETE') {
+      versions.delete(work.id);
+      state.works = state.works.filter(item => item.id !== work.id);
+    } else {
+      versions.set(work.id, result.version);
+      if (method === 'POST') state.works.push(result.work);
+      else state.works = state.works.map(item => item.id === work.id ? result.work : item);
+    }
   } finally { saving = false; }
 }
 
@@ -265,7 +281,7 @@ form.addEventListener('submit', async event => {
       id: editing?.id || crypto.randomUUID(),
       segments: storyEditor.value(),
     };
-    await persist(editing ? state.works.map(item => item.id === work.id ? work : item) : [...state.works, work]);
+    await persist(editing ? 'PUT' : 'POST', work, versions.get(work.id));
     state.selected = work.id;
     $('editor').close();
     notify('作品已保存');
@@ -276,10 +292,12 @@ form.addEventListener('submit', async event => {
 
 render();
 try {
-  const response = await fetch('/api/works?annotations=1');
+  const response = await fetch('/api/works?editor=1');
   if (!response.ok) throw new Error('无法读取本地资料库');
-  version = response.headers.get('ETag');
-  state.works = await response.json();
+  state.works = (await response.json()).map(({ version, work }) => {
+    versions.set(work.id, version);
+    return work;
+  });
   const params = new URLSearchParams(location.search);
   const work = state.works.find(item => item.id === params.get('work'));
   if (work) state.selected = work.id;

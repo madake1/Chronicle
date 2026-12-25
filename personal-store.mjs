@@ -93,14 +93,64 @@ export function personalStore(db) {
     });
   }
 
+  function readWork(id) {
+    const row = get(`SELECT works.metadata, documents.id AS note FROM works
+      LEFT JOIN documents ON documents.work_id = works.id WHERE works.id=?`, id);
+    if (!row) return null;
+    const work = parse(row);
+    if (row.note) work.hasNote = true;
+    return work;
+  }
+
+  function deleteImpact(id) {
+    const args = ['work:' + id, workDocument(id)];
+    return {
+      revision: workVersion(id),
+      relations: get('SELECT count(*) AS n FROM relations WHERE first IN (?,?) OR second IN (?,?)',
+        ...args, ...args).n,
+      topics: get('SELECT count(*) AS n FROM topic_works WHERE work_id=?', id).n,
+    };
+  }
+
+  function changeWork(id, method, work, expected, versionOf) {
+    return transaction(db, () => {
+      const current = readWork(id);
+      if (method === 'POST') {
+        if (current) throw new NoteError(409, '作品 ID 已存在');
+        insertWork(work);
+      } else {
+        if (!current) throw new NoteError(404, '作品已删除，请刷新页面');
+        const deleting = method === 'DELETE';
+        const version = deleting ? '"' + workVersion(id) + '"' : versionOf(current);
+        if (!expected || expected !== version) throw new NoteError(409,
+          deleting ? '作品、笔记或关联已变更，请重新核对后删除' : '这部作品已变更，请刷新后核对再保存');
+        if (deleting) {
+          removeWork(id);
+          collectUnreferencedImages(db, Date.now(), false);
+        } else {
+          run('UPDATE works SET metadata=? WHERE id=?', JSON.stringify(work), id);
+        }
+      }
+      run('UPDATE library SET versioned_writes=1 WHERE singleton=1');
+      return method === 'DELETE' ? null : readWork(id);
+    });
+  }
+
+  function insertWork(work) {
+    run('INSERT INTO works SELECT ?,coalesce(max(position),-1)+1,? FROM works', work.id, JSON.stringify(work));
+    run('INSERT INTO relation_targets VALUES (?,NULL,?,NULL)', 'work:' + work.id, work.id);
+  }
+
+  function removeWork(id) {
+    run('DELETE FROM draft_images WHERE owner_key=?', workDocument(id));
+    run('DELETE FROM works WHERE id=?', id);
+  }
+
   function writeWorks(works, versioned) {
     mutate(() => {
       const ids = new Set(works.map(work => work.id));
       for (const { id } of all('SELECT id FROM works')) {
-        if (!ids.has(id)) {
-          run('DELETE FROM draft_images WHERE owner_key = ?', workDocument(id));
-          run('DELETE FROM works WHERE id = ?', id);
-        }
+        if (!ids.has(id)) removeWork(id);
       }
       run('UPDATE works SET position = -position - 1');
       for (const [position, { hasNote, ...work }] of works.entries()) {
@@ -149,16 +199,14 @@ export function personalStore(db) {
     if (!db.isTransaction) throw new Error('Work write requires an authority transaction');
     const key = 'work:' + id, owner = workDocument(id);
     const { patch, targets, noteAction, document, images } = payload;
-    if (action === 'delete' || noteAction === 'delete') {
+    if (action === 'delete') removeWork(id);
+    else if (noteAction === 'delete') {
       run('DELETE FROM draft_images WHERE owner_key=?', owner);
-      if (action === 'delete') run('DELETE FROM works WHERE id=?', id); // topic_works keeps the original ID and hint
-      else run('DELETE FROM documents WHERE id=?', owner);
+      run('DELETE FROM documents WHERE id=?', owner);
     }
     if (action !== 'delete') {
       if (action === 'create') {
-        run('INSERT INTO works SELECT ?,coalesce(max(position),-1)+1,? FROM works', id,
-          JSON.stringify({ id, segments: [], ...patch }));
-        run('INSERT INTO relation_targets VALUES (?,NULL,?,NULL)', key, id);
+        insertWork({ id, segments: [], ...patch });
       } else if (Object.keys(patch).length) {
         const current = parse(get('SELECT metadata FROM works WHERE id=?', id));
         run('UPDATE works SET metadata=? WHERE id=?', JSON.stringify({ ...current, ...patch }), id);
@@ -177,6 +225,28 @@ export function personalStore(db) {
     }
     run('UPDATE library SET versioned_writes=1 WHERE singleton=1');
     collectUnreferencedImages(db, Date.now(), false);
+  }
+
+  function linkedKnowledge(workId) {
+    if (!get('SELECT 1 FROM works WHERE id=?', workId)) throw new NoteError(404, '找不到作品');
+    // Relation keys are sorted, so knowledge always precedes work.
+    return all(`SELECT k.id, k.metadata FROM relations r
+      JOIN relation_targets t ON t.id=r.first JOIN knowledge k ON k.id=t.knowledge_id
+      WHERE r.second=? ORDER BY r.first`, 'work:' + workId)
+      .map(row => ({ type: 'knowledge', id: row.id, title: parse(row).title }));
+  }
+
+  function setWorkLink(workId, noteId, linked) {
+    return transaction(db, () => {
+      const note = knowledgeDocument(noteId), work = 'work:' + workId;
+      if (!get('SELECT 1 FROM relation_targets WHERE id=?', note) ||
+          !get('SELECT 1 FROM relation_targets WHERE id=?', work)) {
+        throw new NoteError(404, '作品或知识已不存在');
+      }
+      if (linked) run('INSERT OR IGNORE INTO relations VALUES (?,?)', note, work);
+      else run('DELETE FROM relations WHERE first=? AND second=?', note, work);
+      return linkedKnowledge(workId);
+    });
   }
 
   function readKnowledge() {
@@ -401,9 +471,9 @@ export function personalStore(db) {
   }
 
   return {
-    workVersion, writeSyncWork, upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
+    workVersion, writeSyncWork, upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, readWork, changeWork, deleteImpact, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
     syncKnowledgeState, updateSyncKnowledge, removeSyncKnowledge, checkSyncTag, writeSyncTag,
-    readKnowledge, writeKnowledge, readTopics, writeTopics,
+    linkedKnowledge, setWorkLink, readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
 }

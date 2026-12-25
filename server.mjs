@@ -117,15 +117,43 @@ async function readJson(request, limit) {
   }
 }
 
-function validWork(work) {
-  return work && typeof work.id === 'string' && typeof work.title === 'string' &&
-    work.id.length > 0 && work.title.trim().length > 0 &&
-    workTypes.includes(work.type) &&
-    ['未开始', '进行中', '已完成', '已放弃'].includes(work.status) &&
-    ['region', 'period', 'basis', 'rating', 'synopsis', 'notes', 'links'].every(key =>
-      work[key] === undefined || typeof work[key] === 'string') &&
-    (work.experience === undefined || !experienceError(work.experience)) &&
-    validAnnotations(work.segments, { legacyWork: true });
+function workError(work) {
+  if (!work || typeof work.id !== 'string' || !work.id) return '作品 ID 无效';
+  if (typeof work.title !== 'string' || !work.title.trim()) return '请输入作品名称';
+  if (!workTypes.includes(work.type)) return '请选择有效的作品类型';
+  if (!['未开始', '进行中', '已完成', '已放弃'].includes(work.status)) return '请选择有效的作品状态';
+  for (const [key, label] of Object.entries({ region: '地区', period: '时期', basis: '依据',
+    rating: '评分', synopsis: '简介', notes: '备注', links: '链接' })) {
+    if (work[key] !== undefined && typeof work[key] !== 'string') return label + '必须是文本';
+  }
+  if (!validAnnotations(work.segments, { legacyWork: true })) return '请检查年代、地点坐标或重复的标注 ID';
+  return work.experience === undefined ? '' : experienceError(work.experience);
+}
+
+const workVersion = work => worksVersion([work]);
+const editorEntry = work => ({ version: workVersion(work), work: { ...work, segments: workAnnotations(work) } });
+
+async function handleWork(request, response, id) {
+  const method = request.method;
+  if (method === 'GET') {
+    const work = store.readWork(id);
+    if (!work) throw new NoteError(404, '找不到作品');
+    return send(response, 200, { ...editorEntry(work), impact: { ...store.deleteImpact(id), hasNote: Boolean(work.hasNote) } });
+  }
+  let work;
+  if (method !== 'DELETE') {
+    const input = await readJson(request, 2_000_000);
+    const error = workError(input);
+    if (error) throw new NoteError(400, error);
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.id) || (id && input.id !== id)) {
+      throw new NoteError(400, '作品 ID 无效或与地址不一致');
+    }
+    id = input.id;
+    const { hasNote, ...metadata } = input;
+    work = { ...metadata, segments: workAnnotations(metadata) };
+  }
+  const saved = await queueWrite(() => store.changeWork(id, method, work, request.headers['if-match'], workVersion));
+  return send(response, method === 'POST' ? 201 : 200, saved ? editorEntry(saved) : { deleted: true });
 }
 
 function send(response, status, value) {
@@ -169,8 +197,8 @@ const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody,
   readTopics: () => topics.read(), topicImpact: (id, notes, index) => topics.impact(id, notes, index) });
 const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
 async function handleNote(request, response, id, suffix, name) {
-  const findWork = works => {
-    const work = works.find(item => item.id === id);
+  const findWork = () => {
+    const work = store.readWork(id);
     if (!work) throw new NoteError(404, '找不到作品');
     return work;
   };
@@ -181,7 +209,7 @@ async function handleNote(request, response, id, suffix, name) {
   };
   if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
-    const work = findWork(await readWorks());
+    const work = findWork();
     if (!suffix || suffix === 'document') return send(response, 200, readRichNote());
     if (['export.html', 'export.pdf'].includes(suffix)) {
       const owner = workDocument(id);
@@ -214,7 +242,7 @@ async function handleNote(request, response, id, suffix, name) {
     }
     if (Buffer.byteLength(JSON.stringify(content)) > noteLimit) throw new NoteError(413, '笔记不能超过 512 KB');
     const saved = await queueWrite(async () => {
-      findWork(await readWorks());
+      findWork();
       store.saveWorkNote(id, content, note.revision);
       return { ...readRichNote(), hasNote: true };
     });
@@ -223,7 +251,7 @@ async function handleNote(request, response, id, suffix, name) {
   if (request.method === 'POST' && suffix === 'assets' && !name) {
     const bytes = await readBody(request, imageLimit);
     const image = await queueWrite(async () => {
-      findWork(await readWorks());
+      findWork();
       return store.uploadDocumentImage(workDocument(id), bytes, request.headers['content-type']);
     });
     return send(response, 201, image);
@@ -234,7 +262,7 @@ async function handleNote(request, response, id, suffix, name) {
   }
   if (request.method === 'DELETE' && !suffix) {
     await queueWrite(async () => {
-      findWork(readWorks());
+      findWork();
       if (!store.deleteWorkNote(id)) throw new NoteError(404, '找不到已保存的作品笔记');
     });
     return send(response, 200, { deleted: true });
@@ -279,6 +307,14 @@ const server = createServer(async (request, response) => {
       }
       const { readCatalogueYear } = await import('./atlas-event-catalog.mjs');
       return send(response, 200, await readCatalogueYear(year, new URL('events-catalog/', atlasDirectory)));
+    }
+    if (request.method === 'GET' && request.url === '/api/works?editor=1') {
+      return send(response, 200, readWorks().map(editorEntry));
+    }
+    if (request.method === 'POST' && request.url === '/api/works') return await handleWork(request, response);
+    const workRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})$/.exec(request.url);
+    if (workRoute && ['GET', 'PUT', 'DELETE'].includes(request.method)) {
+      return await handleWork(request, response, workRoute[1]);
     }
     const noteRoute = /^\/api\/works\/([a-zA-Z0-9_-]{1,100})\/note(?:\/(assets|document|export\.md|export\.zip|export\.html|export\.pdf)(?:\/([a-zA-Z0-9.-]+))?)?$/.exec(request.url);
     if (noteRoute) return await handleNote(request, response, ...noteRoute.slice(1));
@@ -374,7 +410,7 @@ const server = createServer(async (request, response) => {
     }
     if (request.url === '/api/works' && request.method === 'PUT') {
       const works = await readJson(request, 2_000_000);
-      if (!Array.isArray(works) || !works.every(validWork) ||
+      if (!Array.isArray(works) || works.some(workError) ||
           new Set(works.map(work => work.id)).size !== works.length) {
         return send(response, 400, { error: '作品字段、年代或 ID 无效' });
       }

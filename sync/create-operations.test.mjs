@@ -253,8 +253,8 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
     });
     assert.equal(removal.code, 'work-version-conflict');
     assert.deepEqual(store.readWorks(), prior);
-    assert.equal((await submit({ ...workOp(), patch: { region: 'Phone region' } })).status, 'committed');
-    assert.deepEqual(store.readWorks(), prior.map(row => row.id === work ? { ...row, region: 'Phone region' } : row));
+    assert.equal((await submit({ ...workOp(), patch: { region: 'Phone region', type: '动漫' } })).status, 'committed');
+    assert.deepEqual(store.readWorks(), prior.map(row => row.id === work ? { ...row, region: 'Phone region', type: '动漫' } : row));
     assert.equal(store.readStructuredDocument('work-note:' + work).revision, noteRevision);
     assert.equal((await submit({ ...workOp(), noteAction: 'delete' })).status, 'committed');
     assert.deepEqual(store.syncKnowledgeState(note).links, ['work:' + work]);

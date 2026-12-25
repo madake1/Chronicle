@@ -207,29 +207,11 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     const workLink = /^\/api\/knowledge\/works\/([a-zA-Z0-9_-]{1,100})(?:\/([a-z0-9-]{36}))?$/.exec(path);
     if (workLink) {
       const [, workId, noteId] = workLink;
-      const work = `work:${workId}`;
-      if (!noteId && method === 'GET') {
-        const state = await read();
-        const catalogue = targets(state, await readWorks());
-        if (!catalogue.has(work)) fail(404, '找不到作品');
-        return send(response, 200, { related: await describeTargets(state, related(state, catalogue, work)) });
-      }
-      if (noteId && ['PUT', 'DELETE'].includes(method)) {
-        return queueWrite(async () => {
-          const state = await read();
-          const catalogue = targets(state, await readWorks());
-          const note = `knowledge:${noteId}`;
-          if (!catalogue.has(work) || !catalogue.has(note)) fail(404, '作品或知识已不存在');
-          const exists = state.relations.some(pair => pair.includes(work) && pair.includes(note));
-          if (method === 'PUT' && !exists) {
-            state.relations.push([work, note].sort());
-            await write(state);
-          } else if (method === 'DELETE' && exists) {
-            state.relations = state.relations.filter(pair => !(pair.includes(work) && pair.includes(note)));
-            await write(state);
-          }
-          return send(response, 200, { related: await describeTargets(state, related(state, catalogue, work)) });
-        });
+      const reading = !noteId && method === 'GET';
+      if (reading || (noteId && ['PUT', 'DELETE'].includes(method))) {
+        const notes = reading ? store.linkedKnowledge(workId) :
+          await queueWrite(() => store.setWorkLink(workId, noteId, method === 'PUT'));
+        return send(response, 200, { related: await describeTargets({ notes }, notes) });
       }
     }
     const tag = /^\/api\/knowledge\/tags(?:\/([a-z0-9-]+))?$/.exec(path);

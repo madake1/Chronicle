@@ -60,7 +60,7 @@ try {
   const apkDir = join(apkRoot, build);
   const apk = (await readdir(apkDir)).find(name => name.includes('-diskqa-') && name.endsWith('.apk'));
   assert(apk, 'Isolated APK missing');
-  assert.match((await usb('install', '--user', '0', '-r', '--no-incremental', join(apkDir, apk))).stdout, /Success/);
+  assert.match((await usb('install', '--user', '0', '-r', '--no-incremental', '--no-streaming', join(apkDir, apk))).stdout, /Success/);
 
   const ids = await generateSnapshot(source, { extensions: false });
   desktop = await openLibrary(source, { mode: 'formal' });
@@ -140,6 +140,7 @@ try {
     fault = undefined;
     assert.equal((await sync()).queued, 0);
     assert.equal(read().title, 'Phone work');
+    assert.equal(read().type, '动漫');
     assert.equal(read().region, 'Desktop region');
     assert.deepEqual(read().segments, original.segments);
     assert.deepEqual(read().experience, original.experience);
@@ -150,6 +151,7 @@ try {
     assert.equal((await sync()).queued, 0);
     const added = store.readWorks().filter(row => row.title === 'New work');
     assert.equal(added.length, 1);
+    assert.equal(added[0].type, '漫画');
     assert(added[0].hasNote);
     assert.deepEqual(store.syncKnowledgeState(ids.note).links, ['work:' + added[0].id]);
     const unchanged = store.readWorks().filter(row => row.id !== ids.work);

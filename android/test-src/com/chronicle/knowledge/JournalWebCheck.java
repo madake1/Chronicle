@@ -89,7 +89,7 @@ final class JournalWebCheck {
         evaluate("window.q=s=>document.querySelector(s); window.confirm=message=>{window.promptText=message;return true}");
         await("!q('#new').hidden && Boolean(q('#work-list button'))");
         if (operation.equals("works-web-create")) {
-            evaluate("q('#new').click();q('#work-form [name=title]').value='New work';q('#work-targets input[type=checkbox]').click();q('#work-save').click()");
+            evaluate("q('#new').click();q('#work-form [name=title]').value='New work';q('#work-form [name=type]').value='漫画';q('#work-targets input[type=checkbox]').click();q('#work-save').click()");
             await("q('#work-title').textContent==='New work'");
             evaluate("q('#work-write').click()");
             await("Boolean(q('#work-editor .tiptap'))");
@@ -100,7 +100,7 @@ final class JournalWebCheck {
             await("!q('#work-reader').hidden");
             switch (operation) {
                 case "works-web-edit" -> {
-                    evaluate("q('#work-edit').click();q('#work-form [name=title]').value='Phone work';q('#work-targets input:checked').click();q('#work-save').click()");
+                    evaluate("q('#work-edit').click();q('#work-form [name=title]').value='Phone work';q('#work-form [name=type]').value='动漫';q('#work-targets input:checked').click();q('#work-save').click()");
                     await("q('#work-title').textContent==='Phone work'");
                     evaluate("q('#work-write').click()");
                     await("q('#work-editor img[name]')?.naturalWidth>0");

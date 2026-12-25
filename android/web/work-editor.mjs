@@ -1,6 +1,6 @@
 import { call } from './bridge.mjs';
 import { createRichEditor } from '../../public/rich-editor.mjs';
-import { experienceError } from '../../public/experience.mjs';
+import { experienceError, workTypes } from '../../public/experience.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
 
 const $ = id => document.getElementById('work-' + id);
@@ -10,6 +10,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export function mountWorkEditor({ imageData, getNotes, changed, report }) {
   const dialog = $('dialog'), form = $('form'), choices = $('targets'), review = $('review');
+  form.elements.namedItem('type').replaceChildren(...workTypes.map(type => new Option(type, type)));
   let id, state, editor, initial, selected, notes, granted;
   const error = e => { $('error').textContent = e.message; };
   function handle(fn) {
