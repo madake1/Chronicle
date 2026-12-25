@@ -129,7 +129,6 @@ body.editing main { scroll-padding-top:3.5rem }
 .draft-tag-list input { flex:none; accent-color:var(--accent) }
 .draft-tag-list label:has(:checked) { color:var(--accent); background:var(--soft); border-radius:.5rem }
 .journal-tag-choices:empty::before { display:block; padding-top:1rem; content:'暂无标签，可在随记筛选中管理标签。' }
-#tag-parent { max-width:100% }
 #tags label { padding-inline-start:calc(var(--depth) * 1rem) }
 .bottom-nav { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:.25rem .5rem max(.25rem,env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel) }
 .bottom-nav button { border-color:transparent; font-size:.8rem; line-height:1.2; padding:.3rem .15rem }
