@@ -344,7 +344,9 @@ async function showNote(id, { external = false } = {}) {
       try {
         const { impact } = await json(`${base}/${id}/topics`);
         if (!confirm(`删除这条知识？它被 ${impact.topics} 个专题的 ${impact.articles} 篇文章引用，${impact.references} 处引用将保留已删除占位。`)) return;
-        await json(`${base}/${id}?topicImpact=${impact.version}`, 'DELETE');
+        const query = new URLSearchParams({ topicImpact: impact.version, revision: note.revision,
+          metadataVersion: note.metadataVersion });
+        await json(`${base}/${id}?${query}`, 'DELETE');
         if (selectedNote === id) closeReader();
         await loadList();
         $('knowledge-status').textContent = '知识已删除';

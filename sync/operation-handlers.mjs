@@ -193,7 +193,7 @@ export function operationHandlers(db, store) {
     'knowledge:delete': {
       images: ({ payload }) => sha.test(payload.impact) && payload.images?.length === 0 ? noImages() : null,
       reusable: noReuse, check: checkKnowledge,
-      write({ entityId }) { store.removeSyncKnowledge(entityId); },
+      write({ entityId }) { store.removeKnowledge(entityId); },
     },
     'knowledgeTag:change': {
       images({ entityId, payload: { before, after, images, impact } }) {
@@ -206,7 +206,7 @@ export function operationHandlers(db, store) {
       check({ entityId, payload }) {
         if (!store.checkSyncTag(entityId, payload)) return reject('knowledge-tag-conflict');
       },
-      write({ entityId, payload }, revision, at) { store.writeSyncTag(entityId, payload, at); },
+      write({ entityId, payload }, revision, at) { store.writeTag(entityId, payload, at); },
     },
     'journal:create': writeJournal,
     'journal:update': writeJournal,

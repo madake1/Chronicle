@@ -194,7 +194,7 @@ let stopping = false;
 let address;
 const journal = journalHandler({ db, store, readBody, readJson, queueWrite, send });
 const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite,
-  readTopics: () => topics.read(), topicImpact: (id, notes, index) => topics.impact(id, notes, index) });
+  readTopics: () => topics.read() });
 const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
 async function handleNote(request, response, id, suffix, name) {
   const findWork = () => {

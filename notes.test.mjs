@@ -180,6 +180,11 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       return result.json();
     };
     const remove = route => request(route, { method: 'DELETE' });
+    async function deleteNote(route, impact) {
+      const { revision, metadataVersion } = await get(route);
+      const topicImpact = impact ?? (await get(route + '/topics')).impact.version;
+      return remove(route + '?' + new URLSearchParams({ revision, metadataVersion, topicImpact }));
+    }
     const addTag = async (name, parentId = null) => {
       const result = await request(base + '/tags', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parentId }),
@@ -279,7 +284,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const survivingWork = `${base}/works/${other.id}`;
       assert.equal((await put(survivingWork + '/' + a)).status, 200);
       assert.equal((await request(first + '/' + image)).status, 200);
-      assert.equal((await remove(first)).status, 200);
+      assert.equal((await deleteNote(first)).status, 200);
       assert.equal((await request(first + '/' + image)).status, 404);
       assert.deepEqual((await get(second)).related, []);
       assert.deepEqual((await get(survivingWork)).related, []);
@@ -408,7 +413,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const row = (await rows()).find(row => row.id === 'place');
       assert.equal(row.title, '标题已改');
       assert.equal(row.longitude, 80);
-      assert.equal((await remove(route)).status, 200);
+      assert.equal((await deleteNote(route)).status, 200);
       assert.ok(!(await rows()).some(row => row.id === 'place'));
       work.segments.shift();
       const revision = (first.ok ? first : stale).headers.get('ETag');
@@ -482,7 +487,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal(excerpt, '可读标题\n正文 与 链接 Markdown');
 
       const joined = await create(other + '/references', { version: detail.version, knowledgeId: noteId });
-      assert.equal((await request(base + '/' + noteId + '?topicImpact=' + membership.impact.version, { method: 'DELETE' })).status, 409);
+      assert.equal((await deleteNote(base + '/' + noteId, membership.impact.version)).status, 409);
       detail = await get(url + '?article=' + first.id);
       assert.equal(detail.version, joined.version);
       const scoped = '/api/spacetime?topic=' + topic.id + '&article=' + first.id;
@@ -491,7 +496,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await request('/api/spacetime?topic=' + randomUUID())).status, 404);
       const after = await get(base + '/' + noteId + '/topics');
       assert.equal(after.impact.articles, 2);
-      assert.equal((await request(base + '/' + noteId + '?topicImpact=' + after.impact.version, { method: 'DELETE' })).status, 200);
+      assert.equal((await deleteNote(base + '/' + noteId, after.impact.version)).status, 200);
       assert.deepEqual((await get(scoped + '&layer=knowledge')).rows, []);
       detail = await get(url + '?article=' + first.id);
       assert.deepEqual(detail.article.blocks.slice(1).map(block => [block.id, block.deleted]), [[block.id, true], [repeat.id, true]]);

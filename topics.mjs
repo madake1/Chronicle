@@ -59,7 +59,7 @@ export function topicIndex(topics, notes) {
   return { memberships, byTopic };
 }
 
-function topicImpact(references) {
+export function topicImpact(references) {
   return {
     topics: new Set(references.map(item => item.topicId)).size,
     articles: new Set(references.map(item => item.articleId)).size,
@@ -80,10 +80,6 @@ export function createTopicService({ store, readKnowledge, readWorks, readJson, 
     id: topic.id, title: topic.title, cover: topic.cover, overview: overviewText(topic.overviewDocument),
     articles: topic.articles.length, knowledge: index.byTopic.get(topic.id).size,
   });
-  async function impact(id, notes, index = null) {
-    index ??= topicIndex(await read(), notes);
-    return topicImpact(index.memberships.get(id) ?? []);
-  }
   async function scope(topicId, articleId, notes) {
     const topic = requireTopic(await read(), topicId);
     const article = articleId ? requireArticle(topic, articleId) : null;
@@ -267,5 +263,5 @@ export function createTopicService({ store, readKnowledge, readWorks, readJson, 
       return send(response, 200, { id: article?.id ?? topic.id, version: topic.version });
     });
   }
-  return { read, impact, scope, handle };
+  return { read, scope, handle };
 }

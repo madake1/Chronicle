@@ -28,8 +28,7 @@ try {
   const photos = [];
   function attach() { photos.push(store.uploadDocumentImage(owner, syntheticPng(512), 'image/png')); }
   function write(text, images = photos) {
-    const state = store.readKnowledge();
-    store.writeKnowledge(state, { id: ids.note, revision: randomBytes(32).toString('hex'), source: {
+    store.writeKnowledge(null, { id: ids.note, revision: randomBytes(32).toString('hex'), source: {
       type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text },
         ...images.map(({ name, attachmentId }) => ({ type: 'image', attrs: { name, attachmentId, src: null } }))] }],
     } });

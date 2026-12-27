@@ -83,7 +83,7 @@ try {
     sizes.push(bytes.length);
   }
   function write(label) {
-    store.writeKnowledge(store.readKnowledge(), { id: ids.note, revision: randomBytes(32).toString('hex'),
+    store.writeKnowledge(null, { id: ids.note, revision: randomBytes(32).toString('hex'),
       source: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: label },
         ...photos.map(({ name, attachmentId }) => ({ type: 'image', attrs: { name, attachmentId, src: null } }))] }] },
     });

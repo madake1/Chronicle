@@ -110,12 +110,12 @@ test('desktop stale-state write serializes with phone commit, loss and replay pr
     assert.equal((await route('PUT', imageRequest, null, Readable.from([newPng]), headers))[0], 200);
     assert.deepEqual((await route('POST', 'prepare', packed))[1].missing, []);
 
-    const desktop = createKnowledgeService({ store, queueWrite: writes.enqueue, send: (_, status) => status,
-      readJson: req => req.payload, readWorks: async () => {
+    const desktop = createKnowledgeService({ store, send: (_, status) => status, readJson: req => req.payload,
+      queueWrite: action => writes.enqueue(async () => {
         desktopRead.resolve();
         await releaseDesktop.promise;
-        return store.readWorks();
-      } });
+        return action();
+      }) });
     const before = store.readStructuredDocument('knowledge:' + ids.note);
     const updated = structuredClone(before.document);
     updated.content[0].content[0].text = 'Desktop changed while phone waited';
@@ -274,7 +274,7 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
     assert.equal(state().revision, baseline.revision);
     // Historical empty knowledge can still be repaired without rewriting the body.
     const legacy = randomUUID();
-    store.writeKnowledge({ ...store.readKnowledge(), notes: [...store.readKnowledge().notes,
+    store.writeKnowledge({ tags: [], relations: [], notes: [
       { id: legacy, title: '', tagIds: [], createdAt: new Date().toISOString() }] },
     { id: legacy, source: blank, revision: 'b'.repeat(64) });
     const emptyNote = store.syncKnowledgeState(legacy);
@@ -285,8 +285,7 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
     assert.equal(store.syncKnowledgeState(legacy).revision, emptyNote.revision);
     await t.test('backup preserves untyped receipts for historical knowledge and tag IDs', async () => {
       const id = 'Legacy_note-01', tagId = 'Tag_1-a';
-      const current = store.readKnowledge();
-      store.writeKnowledge({ ...current, notes: [...current.notes,
+      store.writeKnowledge({ tags: [], relations: [], notes: [
         { id, title: 'Original', tagIds: [], createdAt: new Date().toISOString() }] },
       { id, source: document('Original'), revision: 'd'.repeat(64) });
       const before = store.syncKnowledgeState(id);

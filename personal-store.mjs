@@ -249,13 +249,26 @@ export function personalStore(db) {
     });
   }
 
-  function readKnowledge() {
-    const tags = all('SELECT id, name, parent_id AS parentId FROM tags ORDER BY rowid');
+  function readTags() {
+    return all('SELECT id, name, parent_id AS parentId FROM tags ORDER BY rowid');
+  }
+
+  function tagAssignments() {
     const tagIds = new Map();
     for (const row of all('SELECT knowledge_id, tag_id FROM knowledge_tags ORDER BY knowledge_id, position')) {
       if (!tagIds.has(row.knowledge_id)) tagIds.set(row.knowledge_id, []);
       tagIds.get(row.knowledge_id).push(row.tag_id);
     }
+    return tagIds;
+  }
+
+  function tagCountsInput() {
+    return { tags: readTags(), notes: Array.from(tagAssignments().values(), tagIds => ({ tagIds })) };
+  }
+
+  function readKnowledge() {
+    const tags = readTags();
+    const tagIds = tagAssignments();
     const notes = all(`
       SELECT knowledge.id, knowledge.metadata, documents.revision FROM knowledge
       LEFT JOIN documents ON documents.knowledge_id = knowledge.id ORDER BY knowledge.rowid
@@ -267,41 +280,77 @@ export function personalStore(db) {
     return { notes, tags, relations };
   }
 
-  function writeKnowledge(state, change) {
+  function insertKnowledge(id, metadata, tags) {
+    run('INSERT INTO knowledge VALUES (?,?)', id, JSON.stringify(metadata));
+    run('INSERT INTO relation_targets VALUES (?,?,NULL,NULL)', knowledgeDocument(id), id);
+    tags.forEach((tag, position) => run('INSERT INTO knowledge_tags VALUES (?,?,?)', id, tag, position));
+  }
+
+  // Synthetic fixtures only. A supplied state seeds one new entry. Omit it to replace only its body.
+  function writeKnowledge(state, { id, source, revision }) {
     mutate(() => {
-      const known = new Set(state.notes.map(note => note.id));
-      for (const { id } of all('SELECT id FROM knowledge')) {
-        if (!known.has(id)) {
-          run('DELETE FROM draft_images WHERE owner_key = ?', knowledgeDocument(id));
-          run('DELETE FROM knowledge WHERE id = ?', id);
+      if (state) {
+        if (state.notes.length !== 1 || state.notes[0].id !== id) throw new Error('Expected one synthetic entry');
+        const { tagIds, id: _, revision: ignored, ...metadata } = state.notes[0];
+        for (const tag of state.tags) run('INSERT OR IGNORE INTO tags VALUES (?,?,?)', tag.id, tag.parentId, tag.name);
+        insertKnowledge(id, metadata, tagIds);
+        for (const pair of state.relations) if (pair.includes(knowledgeDocument(id))) {
+          run('INSERT INTO relations VALUES (?,?)', ...pair);
         }
       }
-      const tags = new Set(state.tags.map(tag => tag.id));
-      for (const tag of state.tags) {
-        run(`INSERT INTO tags VALUES (?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id, name = excluded.name`, tag.id, tag.parentId, tag.name);
-      }
-      for (const { id } of all('SELECT id FROM tags')) if (!tags.has(id)) run('DELETE FROM tags WHERE id = ?', id);
-      run('DELETE FROM knowledge_tags');
-      for (const { id, revision, tagIds, ...metadata } of state.notes) {
-        run('INSERT INTO knowledge VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET metadata = excluded.metadata',
-          id, JSON.stringify(metadata));
-        run('INSERT OR IGNORE INTO relation_targets VALUES (?, ?, NULL, NULL)', knowledgeDocument(id), id);
-        tagIds.forEach((tag, position) => run('INSERT INTO knowledge_tags VALUES (?, ?, ?)', id, tag, position));
-      }
-      if (change) writeDocument(knowledgeDocument(change.id), { knowledge: change.id }, change.source, change.revision);
-      run('DELETE FROM relations');
-      for (const pair of state.relations) run('INSERT INTO relations VALUES (?, ?)', ...pair);
+      writeDocument(knowledgeDocument(id), { knowledge: id }, source, revision);
     });
+  }
+
+  function readEntry(id) {
+    const row = get('SELECT metadata, revision FROM knowledge k JOIN documents d ON d.knowledge_id=k.id WHERE k.id=?', id);
+    if (!row) return null;
+    const owner = knowledgeDocument(id);
+    const links = all('SELECT first,second FROM relations WHERE first=? OR second=? ORDER BY first,second', owner, owner)
+      .map(pair => pair.first === owner ? pair.second : pair.first);
+    return { note: { ...parse(row), id, revision: row.revision, tagIds: assignedTags(id) }, links };
+  }
+
+  function relatedEntry(target) {
+    const [type, id] = target.split(':');
+    const row = type === 'knowledge' ? get('SELECT metadata FROM knowledge WHERE id=?', id) :
+      get('SELECT metadata FROM works WHERE id=?', id);
+    if (!row) throw new NoteError(400, '存在无效的关联目标');
+    return { type, id, title: parse(row).title };
+  }
+
+  function references(id) {
+    return all(`SELECT b.topic_id AS topicId,json_extract(t.metadata,'$.title') AS topicTitle,
+      b.article_id AS articleId,a.title AS articleTitle,b.id AS blockId
+      FROM article_blocks b JOIN topics t ON t.id=b.topic_id
+      JOIN articles a ON a.topic_id=b.topic_id AND a.id=b.article_id
+      WHERE b.knowledge_id=? ORDER BY t.position,a.position,b.position`, id);
+  }
+
+  function saveEntry(previous, { id, revision, tagIds, ...metadata }, links, source) {
+    if (!db.isTransaction) throw new Error('Knowledge save requires a transaction');
+    if (!previous) insertKnowledge(id, metadata, tagIds);
+    else {
+      run('UPDATE knowledge SET metadata=? WHERE id=?', JSON.stringify(metadata), id);
+      if (JSON.stringify(previous.note.tagIds) !== JSON.stringify(tagIds)) replaceTags(id, tagIds);
+    }
+    const owner = knowledgeDocument(id);
+    const old = new Set(previous?.links);
+    for (const target of links) {
+      if (!old.delete(target)) run('INSERT INTO relations VALUES (?,?)', owner, target);
+    }
+    for (const target of old) run('DELETE FROM relations WHERE first=? AND second=?', owner, target);
+    if (source) {
+      writeDocument(owner, { knowledge: id }, source, revision);
+      collectUnreferencedImages(db, Date.now(), false);
+    }
   }
 
   // Caller owns the authority transaction and has validated the attachment manifest.
   function insertSyncKnowledge({ knowledgeId, title, tagIds, document, images }, revision, now, staged) {
     if (!db.isTransaction) throw new Error('Sync knowledge insert requires an authority transaction');
     const owner = knowledgeDocument(knowledgeId);
-    run('INSERT INTO knowledge VALUES (?, ?)', knowledgeId, JSON.stringify({ title: title.trim(), createdAt: now, updatedAt: now }));
-    run('INSERT INTO relation_targets VALUES (?, ?, NULL, NULL)', owner, knowledgeId);
-    tagIds.forEach((id, position) => run('INSERT INTO knowledge_tags VALUES (?, ?, ?)', knowledgeId, id, position));
+    insertKnowledge(knowledgeId, { title: title.trim(), createdAt: now, updatedAt: now }, tagIds);
     for (const { name, hash, mime } of images) {
       const bytes = staged.get(hash);
       if (bytes) run('INSERT INTO images VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING', hash, mime, bytes);
@@ -311,14 +360,12 @@ export function personalStore(db) {
   }
 
   function syncKnowledgeState(id) {
-    const row = get('SELECT metadata, revision FROM knowledge k JOIN documents d ON d.knowledge_id=k.id WHERE k.id=?', id);
-    if (!row) return null;
-    const owner = knowledgeDocument(id);
-    const links = all('SELECT first,second FROM relations WHERE first=? OR second=?', owner, owner)
-      .map(pair => pair.first === owner ? pair.second : pair.first);
+    const entry = readEntry(id);
+    if (!entry) return null;
+    const { id: ignored, ...note } = entry.note;
     const references = all('SELECT topic_id,article_id,id FROM article_blocks WHERE knowledge_id=? ORDER BY topic_id,article_id,id', id)
       .map(row => [row.topic_id, row.article_id, row.id]);
-    return { ...parse(row), revision: row.revision, tagIds: assignedTags(id), links, references };
+    return { ...note, links: entry.links, references };
   }
 
   function assignedTags(id) {
@@ -357,8 +404,8 @@ export function personalStore(db) {
     run('UPDATE knowledge SET metadata=? WHERE id=?', JSON.stringify(metadata), id);
   }
 
-  function removeSyncKnowledge(id) {
-    if (!db.isTransaction) throw new Error('Knowledge deletion requires an authority transaction');
+  function removeKnowledge(id) {
+    if (!db.isTransaction) throw new Error('Knowledge deletion requires a transaction');
     run('DELETE FROM draft_images WHERE owner_key=?', knowledgeDocument(id));
     // article_blocks.knowledge_id uses ON DELETE SET NULL, retaining position, hint and original ID.
     run('DELETE FROM knowledge WHERE id=?', id);
@@ -384,7 +431,7 @@ export function personalStore(db) {
     return createHash('sha256').update(JSON.stringify([children, affected])).digest('hex') === impact;
   }
 
-  function writeSyncTag(id, { before, after }, at) {
+  function writeTag(id, { before, after }, at) {
     if (!db.isTransaction) throw new Error('Tag change requires an authority transaction');
     if (after) {
       run('INSERT INTO tags VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET parent_id=excluded.parent_id,name=excluded.name',
@@ -472,8 +519,19 @@ export function personalStore(db) {
 
   return {
     workVersion, writeSyncWork, upload, uploadDocumentImage, discardDraftImage, loadImage, readStructuredDocument, readWorks, readWork, changeWork, deleteImpact, writeWorks, saveWorkNote, deleteWorkNote, insertSyncKnowledge,
-    syncKnowledgeState, updateSyncKnowledge, removeSyncKnowledge, checkSyncTag, writeSyncTag,
-    linkedKnowledge, setWorkLink, readKnowledge, writeKnowledge, readTopics, writeTopics,
+    syncKnowledgeState, updateSyncKnowledge, removeKnowledge, checkSyncTag, writeTag,
+    atomic: action => transaction(db, action),
+    hasTag: id => Boolean(get('SELECT 1 FROM tags WHERE id=?', id)),
+    hasWork: id => Boolean(get('SELECT 1 FROM works WHERE id=?', id)),
+    requireTag(id) {
+      const row = typeof id === 'string' && get('SELECT id,name,parent_id AS parentId FROM tags WHERE id=?', id);
+      if (!row) throw new NoteError(404, '找不到该条目');
+      return row;
+    },
+    childTags: parent => all('SELECT id,name FROM tags WHERE parent_id IS ?', parent),
+    hasKnowledge: id => Boolean(get('SELECT 1 FROM knowledge WHERE id=?', id)),
+    readEntry, saveEntry, references, relatedEntry,
+    tagCountsInput, linkedKnowledge, setWorkLink, readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
 }
