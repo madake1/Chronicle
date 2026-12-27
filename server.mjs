@@ -210,7 +210,11 @@ async function handleNote(request, response, id, suffix, name) {
   if (name && suffix !== 'assets') throw new NoteError(404, '找不到笔记接口');
   if (request.method === 'GET') {
     const work = findWork();
-    if (!suffix || suffix === 'document') return send(response, 200, readRichNote());
+    if (!suffix || suffix === 'document') {
+      const note = readRichNote();
+      if (note.revision) response.setHeader('ETag', '"' + note.revision + '"');
+      return send(response, 200, note);
+    }
     if (['export.html', 'export.pdf'].includes(suffix)) {
       const owner = workDocument(id);
       const saved = store.readStructuredDocument(owner);
@@ -263,7 +267,8 @@ async function handleNote(request, response, id, suffix, name) {
   if (request.method === 'DELETE' && !suffix) {
     await queueWrite(async () => {
       findWork();
-      if (!store.deleteWorkNote(id)) throw new NoteError(404, '找不到已保存的作品笔记');
+      const expected = /^"([a-f0-9]{64})"$/.exec(request.headers['if-match'])?.[1];
+      store.deleteWorkNote(id, expected);
     });
     return send(response, 200, { deleted: true });
   }

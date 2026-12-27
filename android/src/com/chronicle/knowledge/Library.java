@@ -184,7 +184,7 @@ final class Library extends SQLiteOpenHelper {
             } else if (key != null) {
                 if (journalId == null) remember(db, ids, "SELECT image_id FROM document_images WHERE document_id=?", key);
                 else remember(db, ids, "SELECT image_id FROM journal_images WHERE entry_id=?", journalId);
-                remember(db, ids, "SELECT image_id FROM draft_images WHERE owner_key=?", key);
+                // Promoted drafts already have a committed reference. Other drafts keep their lease.
             }
             JSONObject result = action.run(db);
             sweep(db, ids);
@@ -453,7 +453,6 @@ final class Library extends SQLiteOpenHelper {
             require(current.getString("metadataVersion").equals(input.getString("metadataVersion")) &&
                     current.getString("impact").equals(input.getString("impact")), "知识或引用已变更，请重新确认删除");
             db.execSQL("DELETE FROM knowledge WHERE id = ?", new Object[]{id});
-            db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
             return new JSONObject();
         });
     }

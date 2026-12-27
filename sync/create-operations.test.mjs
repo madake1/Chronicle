@@ -256,7 +256,18 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
     assert.equal((await submit({ ...workOp(), patch: { region: 'Phone region', type: '动漫' } })).status, 'committed');
     assert.deepEqual(store.readWorks(), prior.map(row => row.id === work ? { ...row, region: 'Phone region', type: '动漫' } : row));
     assert.equal(store.readStructuredDocument('work-note:' + work).revision, noteRevision);
+    const draftBytes = syntheticPng(4);
+    const workOwner = 'work-note:' + work;
+    const waiting = store.uploadDocumentImage(workOwner, draftBytes, 'image/png');
+    const staleDelete = { ...workOp(), noteAction: 'delete' };
+    assert.equal((await submit(staleDelete, () => store.saveWorkNote(work, document('New revision'), noteRevision))).code,
+      'work-version-conflict');
     assert.equal((await submit({ ...workOp(), noteAction: 'delete' })).status, 'committed');
+    db.exec("CREATE TEMP TRIGGER guard_absent_note BEFORE UPDATE ON library BEGIN SELECT RAISE(ABORT,'unexpected write'); END");
+    try {
+      assert.equal((await submit({ ...workOp(), noteAction: 'delete' })).status, 'committed');
+    } finally { db.exec('DROP TRIGGER guard_absent_note'); }
+    assert.deepEqual(store.loadImage(workOwner, waiting.name).bytes, draftBytes);
     assert.deepEqual(store.syncKnowledgeState(note).links, ['work:' + work]);
     validatePersonalLibrary(db);
 
@@ -332,9 +343,19 @@ test('paired catalog edits recheck versions, attachment ownership and reference 
     assert.deepEqual(store.readKnowledge().tags, tags);
     assert.equal((await tagChange(leaf, null, { impact: digest(JSON.stringify([[], [note]])) })).status, 'committed');
     assert.deepEqual(state().tagIds, [parent.id]);
+    const pending = store.uploadDocumentImage('knowledge:' + note, draftBytes, 'image/png');
     assert.equal((await submit({ ...expected(), kind: 'knowledge-delete',
       impact: digest(JSON.stringify(state().references)) })).status, 'committed');
     assert.equal(state(), null);
+    assert.deepEqual(store.loadImage('knowledge:' + note, pending.name).bytes, draftBytes);
+    const journalId = randomUUID();
+    const created = await submit({ kind: 'journal-save', knowledgeId: journalId, opId: randomUUID(),
+      title: '', date: '2026-01-01', tagIds: [], revision: null, document: document('Journal') });
+    assert.equal(created.status, 'committed');
+    const journalDraft = store.uploadDocumentImage('journal:' + journalId, draftBytes, 'image/png');
+    assert.equal((await submit({ kind: 'journal-delete', knowledgeId: journalId, opId: randomUUID(),
+      revision: created.revision })).status, 'committed');
+    assert.deepEqual(store.loadImage('journal:' + journalId, journalDraft.name).bytes, draftBytes);
     assert.equal(store.readTopics()[0].articles[0].blocks[0].deleted, true);
     validatePersonalLibrary(db);
   } finally {

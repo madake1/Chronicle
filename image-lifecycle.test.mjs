@@ -141,8 +141,8 @@ test('image lifecycle stays bounded across 100, 1000 and 10000 distinct PNGs', a
       document: doc(uploaded) }, revision, new Date().toISOString()));
     await measure('journal', 1, () => transaction(db, () => journal.remove(id)));
     store.writeWorks([{ id: 'w', title: '作品', segments: [] }], true);
-    store.saveWorkNote('w', doc(upload('work-note:w')), null);
-    await measure('work', 1, () => store.deleteWorkNote('w'));
+    const workRevision = store.saveWorkNote('w', doc(upload('work-note:w')), null);
+    await measure('work', 1, () => store.deleteWorkNote('w', workRevision));
     const expired = upload('knowledge:expired');
     db.prepare('UPDATE draft_images SET expires_at=0 WHERE name=?').run(expired.name);
     await measure('expiry', 1, () => save('text', doc()));

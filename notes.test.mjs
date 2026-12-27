@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { syntheticPng } from './sync/synthetic-png.mjs';
 import { unzipSync } from 'fflate';
 import { documentMarkdownExport, markdownDocument } from './personal-document.mjs';
 import { filterJournal } from './public/journal-ui.mjs';
@@ -72,10 +73,68 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
     const path = `/api/works/${id}/note`;
     assert.equal((await (await request(path)).json()).revision, null);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
-    const upload = (body, type = 'image/png') => request(path + '/assets', {
+    const upload = (body, type = 'image/png', owner = path) => request(owner + '/assets', {
       method: 'POST', headers: { 'Content-Type': type }, body,
     });
     assert.equal((await upload(Buffer.from('<svg/>'))).status, 415);
+    await t.test('作品笔记删除只影响匹配版本的正式正文，保护其他窗口的上传', async () => {
+      const db = new DatabaseSync(join(root, 'data', 'chronicle.sqlite'));
+      const discard = url => request(url, { method: 'DELETE' });
+      const erase = revision => request(path, { method: 'DELETE', headers: { 'If-Match': '"' + revision + '"' } });
+      const read = async () => (await request(path)).json();
+      const photo = async bytes => {
+        const response = await upload(bytes);
+        assert.equal(response.status, 201);
+        const asset = await response.json();
+        assets.set(asset.name, asset.attachmentId);
+        return asset;
+      };
+      const url = asset => path + '/' + asset.path;
+      const body = asset => fixture('![图](./' + asset.path + ')');
+      const dataVersion = () => db.prepare('PRAGMA data_version').get().data_version;
+      try {
+        const a = await photo(png);
+        assert.equal((await request(url(a))).status, 200);
+        const before = dataVersion();
+        assert.equal((await discard(path)).status, 404);
+        assert.equal((await request(url(a))).status, 200);
+        assert.equal(dataVersion(), before);
+        const created = await put(path, { document: body(a), revision: null });
+        assert.equal(created.status, 200);
+        const old = (await created.json()).revision;
+        const shared = await photo(png), separate = await photo(syntheticPng(3));
+        assert.notEqual(shared.name, a.name);
+        assert.equal(shared.attachmentId, a.attachmentId);
+        const updated = await put(path, { document: body(a), revision: old });
+        assert.equal(updated.status, 200);
+        const current = (await updated.json()).revision;
+        const version = dataVersion();
+        assert.equal((await discard(path)).status, 409);
+        assert.equal((await erase(old)).status, 409);
+        assert.equal(dataVersion(), version);
+        assert.equal((await read()).revision, current);
+        assert.equal((await erase(current)).status, 200);
+        assert.equal((await request(url(a))).status, 404);
+        assert.equal((await request(url(shared))).status, 200);
+        assert.equal((await request(url(separate))).status, 200);
+        assert.equal((await erase(current)).status, 404);
+        assert.equal((await discard(url(shared))).status, 200);
+        assert.equal((await request(url(shared))).status, 404);
+        const restored = await put(path, { document: body(separate), revision: null });
+        assert.equal(restored.status, 200);
+        const revision = (await restored.json()).revision;
+        db.exec("CREATE TRIGGER fail_note_gc AFTER DELETE ON images BEGIN SELECT RAISE(ABORT,'rollback'); END");
+        try {
+          const prior = dataVersion();
+          assert.equal((await erase(revision)).status, 500);
+          assert.equal(dataVersion(), prior);
+          assert.equal((await read()).revision, revision);
+          assert.equal((await request(url(separate))).status, 200);
+        } finally { db.exec('DROP TRIGGER fail_note_gc'); }
+        assert.equal((await erase(revision)).status, 200);
+        assert.equal((await request(url(separate))).status, 404);
+      } finally { db.close(); }
+    });
     const uploaded = await upload(png);
     assert.equal(uploaded.status, 201);
     const { path: image, name, attachmentId } = await uploaded.json();
@@ -166,9 +225,13 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.equal((await change(base + '/tags/' + child.id, 'DELETE')).status, 200);
       assert.deepEqual((await json(endpoint)).tagIds, [parent.id]);
       assert.equal((await json('/api/knowledge')).tags.find(tag => tag.id === knowledgeTag.id)?.name, '归档');
+      const pending = await (await upload(png, 'image/png', endpoint)).json();
       const { revision } = await json(endpoint);
       assert.equal((await change(endpoint, 'DELETE', { revision })).status, 200);
       assert.equal((await request(endpoint + '/assets/' + journalImage.name)).status, 404);
+      assert.equal((await change(endpoint, 'DELETE', { revision: null })).status, 404);
+      assert.equal((await request(endpoint + '/' + pending.path)).status, 200);
+      assert.equal((await change(endpoint + '/' + pending.path, 'DELETE')).status, 200);
       assert.deepEqual(Buffer.from(await (await request(path + '/assets/' + name)).arrayBuffer()), png);
       await change('/api/knowledge/tags/' + knowledgeTag.id, 'DELETE');
     });
@@ -196,11 +259,9 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const a = randomUUID(), b = randomUUID();
       const first = `${base}/${a}`, second = `${base}/${b}`;
       assert.equal((await put(first, { document: fixture('  '), revision: null })).status, 400);
-      const upload = await request(first + '/assets', {
-        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png,
-      });
-      assert.equal(upload.status, 201);
-      const { path: image, name, attachmentId } = await upload.json();
+      const uploaded = await upload(png, 'image/png', first);
+      assert.equal(uploaded.status, 201);
+      const { path: image, name, attachmentId } = await uploaded.json();
       assets.set(name, attachmentId);
       const text = `# 历史材料\n\n![图片](${image})`;
       assert.equal((await put(first, { document: fixture(text), revision: null })).status, 200);
@@ -277,14 +338,18 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       assert.deepEqual((await get(base + '?tag=' + otherParent.id)).notes.map(note => note.id), [a]);
       assert.equal((await remove(base + '/tags/' + child.id)).status, 200);
       assert.deepEqual((await get(first)).tagIds, [parent.id, otherParent.id]);
-      assert.equal((await remove(path)).status, 200);
+      const etag = (await request(path)).headers.get('ETag');
+      assert.equal((await request(path, { method: 'DELETE', headers: { 'If-Match': etag } })).status, 200);
       assert.deepEqual((await get(first)).related.map(item => item.type).sort(), ['knowledge', 'work']);
       assert.equal((await put('/api/works', works.filter(work => work.id !== id))).status, 200);
       assert.deepEqual((await get(first)).related.map(item => item.type), ['knowledge']);
       const survivingWork = `${base}/works/${other.id}`;
       assert.equal((await put(survivingWork + '/' + a)).status, 200);
       assert.equal((await request(first + '/' + image)).status, 200);
+      const pending = await (await upload(png, 'image/png', first)).json();
       assert.equal((await deleteNote(first)).status, 200);
+      assert.equal((await request(first + '/' + pending.path)).status, 200);
+      assert.equal((await remove(first + '/' + pending.path)).status, 200);
       assert.equal((await request(first + '/' + image)).status, 404);
       assert.deepEqual((await get(second)).related, []);
       assert.deepEqual((await get(survivingWork)).related, []);

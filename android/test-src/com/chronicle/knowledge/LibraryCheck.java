@@ -730,6 +730,10 @@ public final class LibraryCheck extends Instrumentation {
         try (Library reopened = Library.open(context, database)) {
             check(reopened.get(id).getString("revision").equals(revision), "reopen preserves revision");
             check(reopened.image(id, name) != null, "reopen preserves image");
+            JSONObject upload = new JSONObject().put("id", id).put("mime", "image/png")
+                    .put("data", android.util.Base64.encodeToString(reopened.image(id, name).bytes(), android.util.Base64.NO_WRAP));
+            JSONObject noteDraft = reopened.upload(upload).put("id", id);
+            JSONObject journalDraft = reopened.upload(upload, true).put("id", id);
             reopened.wipe(KnowledgeBridge.snapshot(reopened, id).put("revision", revision));
             check(reopened.list().getJSONArray("notes").length() == 0, "note deleted");
             check(reopened.image(id, name) == null, "attachment authorization removed");
@@ -737,6 +741,10 @@ public final class LibraryCheck extends Instrumentation {
             JSONObject entry = journal.get(id);
             check(reopened.journalImage(id, entry.getJSONObject("assets").keys().next()) != null, "knowledge delete preserves journal image");
             journal.remove(entry);
+            check(reopened.image(id, noteDraft.getString("name")) != null, "note delete preserves draft");
+            reopened.discard(noteDraft);
+            check(reopened.journalImage(id, journalDraft.getString("name")) != null, "journal delete preserves draft");
+            reopened.discard(journalDraft, true);
             check(Library.scalar(reopened.getReadableDatabase(), "SELECT id FROM images LIMIT 1") == null, "last image collected");
             check(journal.list().getJSONArray("notes").length() == 0, "journal deleted");
         }

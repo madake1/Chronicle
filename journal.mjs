@@ -69,8 +69,7 @@ export function journalStore(db) {
     return get(id);
   }
   function remove(id) {
-    db.prepare('DELETE FROM journal WHERE id = ?').run(id);
-    db.prepare('DELETE FROM draft_images WHERE owner_key = ?').run(owner(id));
+    if (!db.prepare('DELETE FROM journal WHERE id = ?').run(id).changes) fail(404, '找不到手记');
   }
   function changeTag(id, input, creating = false) {
     const existing = id ? tag.get(id) : null;

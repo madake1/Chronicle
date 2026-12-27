@@ -137,7 +137,6 @@ export function personalStore(db) {
   }
 
   function removeWork(id) {
-    run('DELETE FROM draft_images WHERE owner_key=?', workDocument(id));
     run('DELETE FROM works WHERE id=?', id);
   }
 
@@ -169,11 +168,15 @@ export function personalStore(db) {
     });
   }
 
-  function deleteWorkNote(id) {
+  // Draft aliases belong to individual uploads, including other open editors.
+  // Deleting a committed owner must only cascade through its committed links.
+  function deleteWorkNote(id, expected) {
     return mutate(() => {
       const owner = workDocument(id);
-      run('DELETE FROM draft_images WHERE owner_key = ?', owner);
-      return run('DELETE FROM documents WHERE id = ?', owner).changes > 0;
+      const current = get('SELECT revision FROM documents WHERE id=?', owner);
+      if (!current) throw new NoteError(404, '找不到已保存的作品笔记');
+      if (current.revision !== expected) throw new NoteError(409, '笔记版本缺失或已变更，请重新打开笔记核对后再删除');
+      run('DELETE FROM documents WHERE id=?', owner);
     });
   }
 
@@ -196,8 +199,10 @@ export function personalStore(db) {
     const { patch, targets, noteAction, document, images } = payload;
     if (action === 'delete') removeWork(id);
     else if (noteAction === 'delete') {
-      run('DELETE FROM draft_images WHERE owner_key=?', owner);
-      run('DELETE FROM documents WHERE id=?', owner);
+      const removed = run('DELETE FROM documents WHERE id=?', owner).changes;
+      // A phone operation can also contain a work patch or a new link selection.
+      // A standalone deletion of an absent note only needs its replay receipt.
+      if (!removed && action === 'update' && !Object.keys(patch).length && targets === undefined) return;
     }
     if (action !== 'delete') {
       if (action === 'create') {
@@ -462,7 +467,6 @@ export function personalStore(db) {
 
   function removeKnowledge(id) {
     if (!db.isTransaction) throw new Error('Knowledge deletion requires a transaction');
-    run('DELETE FROM draft_images WHERE owner_key=?', knowledgeDocument(id));
     // article_blocks.knowledge_id uses ON DELETE SET NULL, retaining position, hint and original ID.
     run('DELETE FROM knowledge WHERE id=?', id);
   }

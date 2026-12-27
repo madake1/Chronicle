@@ -74,7 +74,6 @@ final class Journal {
             require(input.getString("revision").equals(Library.scalar(db, "SELECT revision FROM journal WHERE id = ?", id)),
                     "手记已变更，请重新打开后核对");
             db.execSQL("DELETE FROM journal WHERE id = ?", new Object[]{id});
-            db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{Library.journalOwner(id)});
             return new JSONObject();
         });
     }
