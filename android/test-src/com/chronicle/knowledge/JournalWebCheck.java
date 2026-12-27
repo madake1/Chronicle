@@ -35,7 +35,8 @@ final class JournalWebCheck {
                     ((android.view.ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0)).getChildAt(0));
             await("Boolean(document.querySelector('[data-page=journal]')?.onclick)");
             if (knowledgeCase != null) {
-                if (knowledgeCase.startsWith("works-")) verifyWorks(knowledgeCase);
+                if (knowledgeCase.equals("pages")) verifyPages();
+                else if (knowledgeCase.startsWith("works-")) verifyWorks(knowledgeCase);
                 else verifyKnowledge(knowledgeCase);
                 return;
             }
@@ -236,6 +237,38 @@ final class JournalWebCheck {
         await("document.querySelector('.journal-conflict-status').textContent.includes('请先查看并确认') && !document.querySelector('.journal-draft').hidden");
         evaluate("document.querySelector('[data-action=confirm-version]').click(); document.querySelector('#save').click()");
         await("!document.querySelector('.journal-reader').hidden && document.querySelector('.journal-reader h2').textContent === 'Edited offline'");
+    }
+
+    private void verifyPages() throws Exception {
+        evaluate("window.q=s=>document.querySelector(s); window.n=s=>document.querySelectorAll(s).length");
+        for (boolean journal : new boolean[]{false, true}) {
+            String page = journal ? "journal" : "catalog";
+            String rows = journal ? ".journal-results li" : "#notes li";
+            String search = journal ? ".journal-list input[type=search]" : "#search";
+            evaluate("q('[data-page=" + page + "]').click()");
+            await("n('" + rows + "')===40 && q('" + rows + "').textContent.includes('河岸')");
+            evaluate("q('#content').scrollTop=q('#content').scrollHeight");
+            await("n('" + rows + "')===80");
+            evaluate("window.untouched=q('" + rows + "'); document.querySelectorAll('" + rows + " button')[58].click()");
+            String reader = journal ? ".journal-reader" : "#reader";
+            await("!q('" + reader + "').hidden");
+            evaluate("q('#edit').click()");
+            String title = journal ? ".journal-draft input[name=title]" : "#title";
+            await("q('" + title + "').value==='合成记录 58'");
+            evaluate("q('" + title + "').value='深页已改'; q('#save').click()");
+            await("!q('" + reader + "').hidden && q('" + reader + "').textContent.includes('深页已改')");
+            evaluate("window.chronicleBack()");
+            await("n('" + rows + "')===80 && untouched===q('" + rows + "') && " +
+                    "document.querySelectorAll('" + rows + "')[58].textContent.includes('深页已改')");
+
+            evaluate("window.searchQA=q('" + search + "'); searchQA.value='读书 深页孤证 panama'; " +
+                    "searchQA.dispatchEvent(new Event('input'))");
+            await("n('" + rows + "')===1 && q('" + rows + "').textContent.includes('合成记录 999')");
+            evaluate("q('" + rows + " button').click()");
+            await("q('" + (journal ? ".journal-reader" : "#reader") + "').textContent.includes('深页孤证')");
+            evaluate("window.chronicleBack(); searchQA.value=''; searchQA.dispatchEvent(new Event('input'))");
+            await("n('" + rows + "')===40");
+        }
     }
 
     private void addImage(String encoded) throws Exception { addImage(encoded, ".journal-draft"); }

@@ -36,18 +36,24 @@ function matchesTags(ids, selected, byId) {
   });
 }
 
-export function filterKnowledge(notes, { query, sort, selected, tags, memberships }) {
+export function filterKnowledge(notes, { query, sort, selected, tags, memberships, journal = false }) {
   return notes.filter(note => {
     const ids = (note.tagIds ?? []).filter(id => tags.has(id));
     const topics = memberships.get(note.id) ?? [];
-    return matchesText(query, [note.title, note.text, ...ids.map(id => tags.get(id)?.name)]) &&
+    return (!query || matchesText(query, [note.title, note.text, ...ids.map(id => tags.get(id)?.name)])) &&
       matchesTags(ids, selected.tags, tags) &&
       (!selected.topics.size || (!topics.length && selected.topics.has('')) ||
         topics.some(topic => selected.topics.has(topic.id)));
-  }).sort((a, b) => {
-    // Offline drafts have no persisted timestamp. Preserve their existing precedence.
-    const date = note => note[sort] || note.createdAt || '';
-    return Number(Boolean(b.queueStatus)) - Number(Boolean(a.queueStatus)) ||
-      date(b).localeCompare(date(a)) || a.id.localeCompare(b.id);
-  });
+  }).sort(noteOrder(sort, journal));
+}
+
+export function noteOrder(sort, journal = false) {
+  const date = journal ? note => note[sort] || note.date : note => note[sort] || note.createdAt || '';
+  return (a, b) => {
+    // Only knowledge puts offline drafts ahead of the date order.
+    const priority = journal ? 0 : Number(Boolean(b.queueStatus)) - Number(Boolean(a.queueStatus));
+    // Match SQLite BINARY for ASCII timestamps and legacy mixed-case IDs at page boundaries.
+    const compare = (first, second) => first === second ? 0 : first < second ? -1 : 1;
+    return priority || compare(date(b), date(a)) || compare(a.id, b.id);
+  };
 }

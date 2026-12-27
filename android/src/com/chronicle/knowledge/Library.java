@@ -209,13 +209,10 @@ final class Library extends SQLiteOpenHelper {
     JSONObject list() throws Exception {
         SQLiteDatabase db = getReadableDatabase();
         JSONArray notes = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT knowledge.id, metadata, body FROM knowledge JOIN documents " +
-                "ON documents.knowledge_id = knowledge.id ORDER BY json_extract(metadata, '$.createdAt') DESC", null)) {
+        try (Cursor cursor = db.rawQuery("SELECT id,metadata FROM knowledge ORDER BY json_extract(metadata, '$.createdAt') DESC", null)) {
             while (cursor.moveToNext()) {
                 JSONObject note = new JSONObject(cursor.getString(1));
-                StringBuilder plain = new StringBuilder();
-                text(new JSONObject(cursor.getString(2)), plain);
-                notes.put(note.put("id", cursor.getString(0)).put("text", plain.toString().trim()));
+                notes.put(note.put("id", cursor.getString(0)));
             }
         }
         JSONArray tags = knowledgeTags();
@@ -241,7 +238,7 @@ final class Library extends SQLiteOpenHelper {
         return tags;
     }
 
-    private JSONObject catalog(JSONArray notes, JSONArray tags) throws Exception {
+    JSONObject catalog(JSONArray notes, JSONArray tags) throws Exception {
         SQLiteDatabase db = getReadableDatabase();
         JSONArray relations = new JSONArray();
         try (Cursor cursor = db.rawQuery("SELECT first, second FROM relations", null)) {

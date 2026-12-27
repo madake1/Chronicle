@@ -45,14 +45,16 @@ final class Journal {
     JSONObject list() throws Exception {
         JSONArray notes = new JSONArray();
         SQLiteDatabase db = library.getReadableDatabase();
-        try (Cursor rows = db.rawQuery("SELECT id FROM journal ORDER BY date DESC,id", null)) {
+        var assignments = new java.util.HashMap<String, JSONArray>();
+        try (Cursor rows = db.rawQuery("SELECT entry_id, tag_id FROM journal_entry_tags ORDER BY entry_id,position", null)) {
+            while (rows.moveToNext()) assignments.computeIfAbsent(rows.getString(0), ignored -> new JSONArray()).put(rows.getString(1));
+        }
+        try (Cursor rows = db.rawQuery("SELECT id,title,date,created_at,updated_at FROM journal ORDER BY date DESC,id", null)) {
             while (rows.moveToNext()) {
-                JSONObject entry = get(rows.getString(0));
-                StringBuilder plain = new StringBuilder();
-                Library.text(entry.getJSONObject("document"), plain);
-                entry.remove("document");
-                entry.remove("assets");
-                notes.put(entry.put("text", plain.toString()));
+                String id = rows.getString(0);
+                notes.put(new JSONObject().put("id", id).put("title", rows.getString(1)).put("date", rows.getString(2))
+                        .put("createdAt", rows.getString(3)).put("updatedAt", rows.getString(4))
+                        .put("tagIds", assignments.getOrDefault(id, new JSONArray())));
             }
         }
         return new JSONObject().put("notes", notes).put("tags", tags());

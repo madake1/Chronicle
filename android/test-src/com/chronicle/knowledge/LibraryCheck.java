@@ -23,7 +23,9 @@ public final class LibraryCheck extends Instrumentation {
     @Override public void onStart() {
         Bundle output = new Bundle();
         try {
-            if (arguments != null && arguments.containsKey("webCase")) {
+            if (arguments != null && arguments.containsKey("pages")) {
+                output.putString("stream", "\n" + ListCheck.run(getTargetContext()) + "\n");
+            } else if (arguments != null && arguments.containsKey("webCase")) {
                 new JournalWebCheck(this).verify(null, null);
                 output.putString("stream", "\nChronicle real WebView contract checks passed\n");
             } else if (arguments != null && arguments.containsKey("lanCase")) {
@@ -63,6 +65,14 @@ public final class LibraryCheck extends Instrumentation {
             }
         };
         String operation = arguments.getString("lanCase");
+        if (operation.equals("pages-web")) {
+            check(isIsolatedQa(context), "isolated package required");
+            try (Library library = Library.open(context)) {
+                ListCheck.seed(library.getWritableDatabase(), 1000);
+            }
+            new JournalWebCheck(this).run(key, null, "pages");
+            return new JSONObject().put("case", operation).put("passed", true);
+        }
         if (operation.startsWith("knowledge-") || operation.startsWith("works-")) return verifyCatalog(context, operation);
         if (operation.startsWith("journal-")) return verifyJournal(context, operation);
         if (operation.startsWith("outbox-")) return verifyOutbox(context, operation);
@@ -100,7 +110,7 @@ public final class LibraryCheck extends Instrumentation {
                     throw new AssertionError("nonempty library accepted");
                 } catch (Library.UserError error) {
                     check(error.getMessage().contains("已有内容"), "wrong nonempty rejection");
-                    check(old.list().getJSONArray("notes").getJSONObject(0).getString("text")
+                    check(firstText(old)
                             .equals("未同步的合成知识"), "legacy content lost");
                     return new JSONObject().put("case", operation).put("rejected", true);
                 }
@@ -468,7 +478,7 @@ public final class LibraryCheck extends Instrumentation {
         try (Library old = sync.openActive()) {
             samples.put(spaceSample(directory, "entry", oldSlot, null));
             String previousContent = old.list().getJSONArray("notes").optJSONObject(0) == null ? "" :
-                    old.list().getJSONArray("notes").getJSONObject(0).getString("text");
+                    firstText(old);
             try (LanSync.Pending pending = sync.prepare(old, ignored -> {})) {
                 check(pending != null, "expected changed snapshot");
                 samples.put(spaceSample(directory, "before-switch", oldSlot, pending.snapshot.file));
@@ -494,7 +504,7 @@ public final class LibraryCheck extends Instrumentation {
                     "failed candidate leaked");
             LanSync reopened = new LanSync(context);
             try (Library active = reopened.openActive()) {
-                check(active.list().getJSONArray("notes").getJSONObject(0).getString("text").equals(previousContent),
+                check(firstText(active).equals(previousContent),
                         "old content changed after failure");
                 return deviceContents(active, reopened.status()).put("space", report);
             }
@@ -565,7 +575,7 @@ public final class LibraryCheck extends Instrumentation {
         }
         return result.put("works", listing.getJSONArray("works").length()).put("notes", listing.getJSONArray("notes").length())
                 .put("tags", listing.getJSONArray("tags").length()).put("images", images).put("references", articles)
-                .put("body", listing.getJSONArray("notes").length() == 0 ? "" : listing.getJSONArray("notes").getJSONObject(0).getString("text"));
+                .put("body", listing.getJSONArray("notes").length() == 0 ? "" : firstText(library));
     }
 
     private void verify() throws Exception {
@@ -642,6 +652,14 @@ public final class LibraryCheck extends Instrumentation {
         }
     }
 
+    private String firstText(Library library) throws Exception {
+        JSONObject first = library.list().getJSONArray("notes").getJSONObject(0);
+        check(!first.has("text") && !first.has("document"), "metadata only");
+        String id = first.getString("id");
+        return NoteList.page(library, null, null, new JSONObject().put("journal", false)
+                .put("ids", new JSONArray().put(id))).getString(id);
+    }
+
     private void verifyLibrary(Context context, String database) throws Exception {
         String id = UUID.randomUUID().toString();
         String unrelated = UUID.randomUUID().toString();
@@ -682,7 +700,7 @@ public final class LibraryCheck extends Instrumentation {
             } catch (Library.UserError expected) {}
             check(library.get(id).getString("revision").equals(revision), "failed write rolled back");
             check(library.image(id, name) != null, "committed image is readable");
-            check(library.list().getJSONArray("notes").getJSONObject(0).getString("text").equals("移动端合成正文"), "search text");
+            check(firstText(library).equals("移动端合成正文"), "search text");
             Journal journal = new Journal(library);
             String journalTag = journal.changeTag(new JSONObject().put("name", "合成一级")
                     .put("parentId", JSONObject.NULL)).getString("id");

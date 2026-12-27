@@ -130,6 +130,59 @@ final class Outbox implements AutoCloseable {
         return values;
     }
 
+    // Only tag and work operations need their complete payload for projection.
+    List<Item> projectionItems(String library, String prefix) {
+        List<Item> values = new ArrayList<>();
+        try (Cursor cursor = db.rawQuery("SELECT id,op,status,payload,hash,receipt FROM pending " +
+                "WHERE library=? AND id GLOB ? ORDER BY rowid", new String[]{library, prefix + "*"})) {
+            while (cursor.moveToNext()) values.add(item(cursor));
+        }
+        return values;
+    }
+
+    boolean hasUploaded(String library) {
+        return Library.scalar(db, "SELECT id FROM pending WHERE library=? AND status='uploaded' LIMIT 1", library) != null;
+    }
+
+    JSONArray statuses(String library) throws Exception {
+        JSONArray rows = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT id,status FROM pending WHERE library=?", new String[]{library})) {
+            while (cursor.moveToNext()) rows.put(new JSONObject().put("id", cursor.getString(0)).put("queueStatus", cursor.getString(1)));
+        }
+        return rows;
+    }
+
+    Map<String, JSONObject> summaries(String library, boolean journal) throws Exception {
+        var rows = new LinkedHashMap<String, JSONObject>();
+        String where = journal ? "id GLOB 'journal:*'" : "instr(id,':')=0";
+        try (Cursor c = db.rawQuery("SELECT status,receipt,json_extract(payload,'$.knowledgeId','$.title','$.tagIds'," +
+                "'$.kind','$.date','$.createdAt','$.updatedAt') FROM pending WHERE library=? AND " + where +
+                " ORDER BY rowid", new String[]{library})) {
+            while (c.moveToNext()) {
+                JSONArray fields = new JSONArray(c.getString(2));
+                JSONObject row = new JSONObject().put("queueStatus", c.getString(0));
+                if (!c.isNull(1)) row.put("receipt", new JSONObject(c.getString(1)));
+                String[] names = {"id", "title", "tagIds", "kind", "date", "createdAt", "updatedAt"};
+                for (int i = 0; i < names.length; i++) if (!fields.isNull(i)) row.put(names[i], fields.get(i));
+                rows.put(row.getString("id"), row);
+            }
+        }
+        return rows;
+    }
+
+    void bodies(String library, boolean journal, java.util.Set<String> ids, NoteList.Consumer consume) throws Exception {
+        JSONArray keys = new JSONArray();
+        for (String id : ids) keys.put(journal ? "journal:" + id : id);
+        try (Cursor c = db.rawQuery("SELECT id,json_extract(payload,'$.document') FROM pending " +
+                "WHERE library=? AND id IN (SELECT value FROM json_each(?))", new String[]{library, keys.toString()})) {
+            while (c.moveToNext()) {
+                String id = journal ? c.getString(0).substring(8) : c.getString(0);
+                ids.remove(id);
+                consume.accept(id, c.getString(1));
+            }
+        }
+    }
+
     JSONObject view(Item item) throws Exception {
         Operation operation = Operation.decode(item);
         JSONObject data = operation.fields;
@@ -188,19 +241,15 @@ final class Outbox implements AutoCloseable {
         // Only project the displayed assignments. The snapshot's version and review stay authoritative.
         JSONArray raw = note.getJSONArray("tagIds");
         JSONObject one = new JSONObject().put("tags", replica.knowledgeTags()).put("notes", new JSONArray().put(note));
-        projectTags(one, items(library), "knowledge-tag:");
+        projectTags(one, projectionItems(library, "knowledge-tag:"), "knowledge-tag:");
         if (!raw.toString().equals(note.getJSONArray("tagIds").toString())) note.put("pendingTagRemoval", true);
         return note;
     }
 
     private boolean deletionAfter(String library, Item previous) throws Exception {
-        boolean later = false;
-        for (Item item : items(library)) {
-            if (item.op.equals(previous.op)) later = true;
-            if (later && item.id.startsWith("knowledge-tag:") && !item.status.equals("rejected") &&
-                    Operation.decode(item).fields.isNull("after")) return true;
-        }
-        return false;
+        return Library.scalar(db, "SELECT id FROM pending WHERE library=? AND id GLOB 'knowledge-tag:*' " +
+                "AND status!='rejected' AND rowid>(SELECT rowid FROM pending WHERE op=?) " +
+                "AND json_extract(payload,'$.after') IS NULL LIMIT 1", library, previous.op) != null;
     }
 
     JSONObject save(String library, JSONObject input, Library replica) throws Exception {

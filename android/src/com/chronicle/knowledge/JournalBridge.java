@@ -17,7 +17,12 @@ final class JournalBridge {
         String id = input.getString("id");
         Outbox.Item pending = lanSync.isReplica() ?
                 outbox.find(lanSync.libraryId(), Library.journalOwner(id)) : null;
-        return pending == null ? new Journal(library).get(id) : outbox.view(pending);
+        JSONObject note = pending == null ? new Journal(library).get(id) : outbox.view(pending);
+        if (lanSync.isReplica()) {
+            JSONObject one = new JSONObject().put("notes", new org.json.JSONArray().put(note)).put("tags", new Journal(library).tags());
+            Outbox.projectTags(one, outbox.projectionItems(lanSync.libraryId(), "journal-tag:"), "journal-tag:");
+        }
+        return note;
     }
 
     JSONObject review(JSONObject input) throws Exception {
@@ -38,24 +43,7 @@ final class JournalBridge {
         JSONObject listing = supported ? new Journal(library).list() : new JSONObject()
                 .put("notes", new org.json.JSONArray()).put("tags", new org.json.JSONArray()).put("upgradeRequired", true);
         if (!lanSync.isReplica()) return listing;
-        var pending = new java.util.HashMap<String, JSONObject>();
-        for (Outbox.Item item : outbox.items(lanSync.libraryId())) {
-            if (!item.id().startsWith("journal:")) continue;
-            JSONObject row = outbox.view(item);
-            row.remove("document");
-            row.remove("images");
-            row.remove("assets");
-            pending.put(row.getString("id"), row);
-        }
-        var notes = new org.json.JSONArray();
-        var original = listing.getJSONArray("notes");
-        for (int i = 0; i < original.length(); i++) {
-            JSONObject row = original.getJSONObject(i);
-            JSONObject replacement = pending.remove(row.getString("id"));
-            notes.put(replacement == null ? row : replacement);
-        }
-        for (JSONObject row : pending.values()) notes.put(row);
-        return Outbox.projectTags(listing.put("notes", notes), outbox.items(lanSync.libraryId()), "journal-tag:");
+        return NoteList.merge(listing, outbox, lanSync.libraryId(), true);
     }
 
     JSONObject write(String operation, JSONObject input) throws Exception {

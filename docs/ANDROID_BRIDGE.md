@@ -6,6 +6,10 @@ Android 的 WebView 只读还原当前 SQLite 副本。独立本地库写入私�
 
 | 操作 | 请求 | 校验与结果 |
 | --- | --- | --- |
+| `noteWindow` | 布尔值 `journal` 与非负整数 `offset` | 合并同库 Outbox 后按默认顺序取 40 条元数据。第一页含总数、待处理数量及标签等上下文。 |
+| `notePage` | 布尔值 `journal`、最多 40 个 `ids`，可选按 ID 组织的剩余搜索词 `terms` | 手机稿优先，返回 ID 到摘要或搜索命中布尔值的映射。 |
+| `list`、`journalList` | 无 | 仅需全局筛选、关系选择或时间轴等场景读取全部元数据，不再返回全文。 |
+| `noteAfterDelete`、`queueStatuses` | 前者传 `journal` 和 `id`，后者无参数 | 前者返回待删除稿、撤销后的副本或空对象，后者用于同步失败后的状态提示。 |
 | 知识：`get`、`save`、`delete`、`outbox*` | 现有知识 ID 保持兼容；新 Outbox 条目及操作使用 UUID。独立库正文修订用 64 位十六进制，新键入草稿的修订为 null。 | 同步副本读取已导入内容，优先展示同 ID 的手机稿。保存和取消维持现有权限与同步互斥。 |
 | 随记：`journalGet`、`journalBegin`、`journalSave`、`journalDelete` | `id` 是随记 UUID。保存需要 `title`、日期、`tagIds`、Tiptap JSON，以及 null / 快照修订 / Outbox 操作 UUID 中适用的一种。 | 只读快照与手机草稿分开。删除时核对条目当前修订；待同步删除可按原操作 ID 取消。 |
 | 随记标签：`journalTag` | 类型为 create / update / delete。创建使用 null，兼容旧页面传来的空字符串；更新及删除必须提供已有 UUID。父级为空表示顶级。 | 预处理归一化后交给独立随记标签树或对应 Outbox。跨层共享测试向量见 `android/bridge-contract-vectors.json`。 |

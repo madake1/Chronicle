@@ -6,7 +6,8 @@ import { createRichEditor } from '../../public/rich-editor.mjs';
 import { renderPersonalDocument, validatePersonalDocument } from '../../personal-document-schema.mjs';
 import { describe } from '../../public/chronology.mjs';
 import { mobileTimelineRows, mountTimeline } from './timeline.mjs';
-import { filterKnowledge, filterWorks, tagRoot } from './catalog.mjs';
+import { notePages } from './note-pages.mjs';
+import { filterWorks, tagRoot } from './catalog.mjs';
 
 const $ = id => document.getElementById(id);
 const status = $('status');
@@ -29,8 +30,8 @@ const positions = new Map();
 const batchSize = 40;
 const listPages = {
   works: { host: $('work-list'), rows: [], shown: 0, card: workCard },
-  catalog: { host: $('notes'), rows: [], shown: 0, card: knowledgeCard },
 };
+const knowledgePages = notePages(false), journalPages = notePages(true);
 let catalogLoaded = false;
 const history = [];
 const content = $('content');
@@ -49,18 +50,22 @@ let journalTags = [];
 let journalPane = 'list';
 let journalScroll = 0;
 let filterPage;
-let journalPending = 0;
-const refreshJournal = async () => {
-  journalPending = await journal.refresh();
+let journalPending = 0, journalLoaded = false;
+const refreshJournal = () => journal.refresh();
+const journalChanged = pending => {
+  journalPending = pending;
+  journalLoaded = true;
+  if (syncTone === 'success' && pendingCount()) setSyncFeedback('');
   renderSyncButton();
   renderSyncFeedback();
 };
 const journal = mountJournal($('journal'), {
   createRichEditor,
   render: (note, imageUrl) => renderPersonalDocument(note.document, imageUrl),
-  onChange: () => void refreshJournal().catch(report),
+  onChange: journalChanged,
   mobile: {
     bind: bindDraftTools,
+    pages: journalPages,
     bindTagManager(manager) { tagManager = manager; },
     show(pane, note, actions) {
       if (screen !== 'journal') return;
@@ -85,10 +90,10 @@ const journal = mountJournal($('journal'), {
       document.body.classList.toggle('editing', editing);
       renderSyncFeedback();
     },
-    results(rows, tags, query, sort) {
+    results(rows, tags, query, sort, change) {
       const index = new Map(tags.map(tag => [tag.id, { ...tag, name: tag.path }]));
-      const filtered = filterKnowledge(rows, { query, sort, selected: journalFilters, tags: index, memberships: new Map() });
-      filtered.sort((a, b) => (b[sort] || b.date).localeCompare(a[sort] || a.date) || a.id.localeCompare(b.id));
+      for (const id of journalFilters.tags) if (id && !index.has(id)) journalFilters.tags.delete(id);
+      const filtered = journalPages.filter(rows, { query, sort, selected: journalFilters, tags: index, memberships: new Map() }, change);
       return { rows: filtered, filterCount: journalFilters.tags.size };
     },
     card(note, tags, status, open) {
@@ -115,8 +120,9 @@ const journal = mountJournal($('journal'), {
   api: {
     local: true,
     assets: id => '/api/journal/' + id + '/assets',
-    list: () => call('journalList'),
+    list: journalPages.start,
     get: id => call('journalGet', { id }),
+    afterDelete: id => call('noteAfterDelete', { journal: true, id }).note,
     begin: id => call('journalBegin', { id }),
     close: () => call('journalClose'),
     save: input => call('journalSave', input),
@@ -149,7 +155,7 @@ function view(name) {
   screen = name;
   for (const section of [...Object.keys(pages), 'work-reader', 'reader', 'draft', 'sync']) $(section).hidden = section !== name;
   $('new').hidden = !(name === 'works' && syncState.readonly) && name !== 'catalog' && name !== 'journal';
-  $('new').disabled = name === 'journal';
+  $('new').disabled = name === 'journal' && !journalLoaded;
   $('new').setAttribute('aria-label', name === 'works' ? '新增作品' : name === 'journal' ? '新增随记' : '新增知识');
   $('edit').hidden = $('remove').hidden = false;
   $('remove').textContent = '删除';
@@ -162,7 +168,10 @@ function view(name) {
   } else if (name === 'reader' && current.kind === 'knowledge-update') $('remove').textContent = '放弃修改';
   $('draft-actions').hidden = name !== 'draft';
   $('import').hidden = Boolean(syncState.readonly);
-  if (name === 'journal') { journal.showList(); void refreshJournal().catch(report); }
+  if (name === 'journal') {
+    journal.showList();
+    if (!journalLoaded) void refreshJournal().catch(report);
+  }
   $('backup-outbox').hidden = !syncState.readonly;
   $('library-menu').hidden = !Object.hasOwn(pages, name);
   $('library-menu').open = false;
@@ -176,7 +185,10 @@ function view(name) {
   }
   status.textContent = '';
   content.scrollTop = positions.get(name) ?? 0;
-  if (name === 'timeline') timeline.render();
+  if (name === 'timeline') {
+    knowledgePages.complete();
+    timeline.update(mobileTimelineRows(works, notes, tags));
+  }
 }
 function attempt(action) {
   return async event => {
@@ -226,7 +238,7 @@ function ensureCatalog() {
 
 function refresh() {
   let topicReferences;
-  ({ notes, tags, works, relations, topics = [], topicReferences = [], pendingTags = 0, rejectedTagActions = [] } = call('list'));
+  ({ notes, tags, works, relations, topics = [], topicReferences = [], pendingTags = 0, rejectedTagActions = [] } = knowledgePages.start());
   $('knowledge-tag-rejections').hidden = !rejectedTagActions.length;
   $('knowledge-tag-rejections').textContent = rejectedTagActions.length + ' 条标签操作被拒绝，核对处理';
   catalogLoaded = true;
@@ -244,9 +256,12 @@ function refresh() {
     renderSyncButton();
     renderSyncFeedback();
   }
-  renderList(false);
+  renderList();
   renderWorks(false);
-  timeline.update(mobileTimelineRows(works, notes, tags));
+  if (screen === 'timeline') {
+    knowledgePages.complete();
+    timeline.update(mobileTimelineRows(works, notes, tags));
+  }
 }
 function setListPage(name, rows, empty, reset) {
   const list = listPages[name];
@@ -260,21 +275,39 @@ function setListPage(name, rows, empty, reset) {
 }
 
 content.addEventListener('scroll', () => {
+  if (content.scrollHeight - content.scrollTop - content.clientHeight > 240) return;
+  if (screen === 'catalog') return knowledgePages.more();
+  if (screen === 'journal' && journalPane === 'list') return journalPages.more();
   const list = listPages[screen];
-  if (!list || list.shown >= list.rows.length ||
-      content.scrollHeight - content.scrollTop - content.clientHeight > 240) return;
+  if (!list || list.shown >= list.rows.length) return;
   const end = Math.min(list.shown + batchSize, list.rows.length);
   list.host.append(...list.rows.slice(list.shown, end).map(list.card));
   list.shown = end;
 }, { passive: true });
 
-function renderList(reset = true) {
+function renderList(reset = true, change) {
   const query = $('search').value;
-  const visible = filterKnowledge(notes, { query, sort: $('knowledge-sort').value,
-    selected: knowledgeFilters, tags: tagIndex, memberships });
+  const visible = knowledgePages.filter(notes, { query, sort: $('knowledge-sort').value,
+    selected: knowledgeFilters, tags: tagIndex, memberships }, change);
   const active = updateFilterButton('knowledge-filter', knowledgeFilters);
-  $('knowledge-summary').textContent = `${active ? '筛选结果' : '全部知识'} · ${visible.length} 条`;
-  setListPage('catalog', visible, query.trim() || active ? '没有匹配的知识' : '暂无知识', reset);
+  if (reset) {
+    positions.delete('catalog');
+    if (screen === 'catalog') content.scrollTop = 0;
+  }
+  knowledgePages.show($('notes'), visible, knowledgeCard, query.trim() || active ? '没有匹配的知识' : '暂无知识', reset);
+  $('knowledge-summary').textContent = (active ? '筛选结果' : '全部知识') + ' · ' + knowledgePages.count() + ' 条';
+}
+
+function patchKnowledge(id, detail, previous) {
+  const row = knowledgePages.replace(id, detail, previous);
+  if (!detail) {
+    memberships.delete(id);
+    relations = relations.filter(pair => !pair.includes('knowledge:' + id));
+  }
+  renderList(false, { id, row });
+  renderSyncButton();
+  if (syncTone === 'success' && pendingCount()) setSyncFeedback('');
+  else renderSyncFeedback();
 }
 
 function knowledgeCard(note) {
@@ -339,7 +372,7 @@ function experienceText(work) {
 
 const workQueue = work => work.deletingNote && work.queueStatus === 'draft' ? '笔记待删除，可放弃原稿撤销' : queueLabel(work);
 const workEditor = mountWorkEditor({
-  imageData, report, getNotes: () => { ensureCatalog(); return notes; },
+  imageData, report, getNotes: () => { ensureCatalog(); knowledgePages.complete(); return notes; },
   changed(id) {
     refresh();
     if (!works.some(row => row.id === id)) backDetail();
@@ -369,6 +402,7 @@ function related(host, keys) {
   for (const target of targets) {
     const [type, id] = target.split(':');
     const kind = type === 'work-note' ? 'work' : type;
+    if (kind === 'knowledge' && !notes.some(row => row.id === id)) knowledgePages.complete();
     const item = (kind === 'work' ? works : notes).find(row => row.id === id);
     if (item && !keys.includes(kind + ':' + id)) {
       actions.set(kind + ':' + id, action(label(item), () => openDetail(kind, id)));
@@ -524,7 +558,7 @@ function changeKnowledgeTag(id, method, input) {
 $('filter-manage-tags').onclick = () => {
   filterDialog.close('cancel');
   if (filterPage === 'journal') journal.manageTags();
-  else tagManager.open({ paths: () => tagsWithPaths(tags, notes), changeTag: changeKnowledgeTag });
+  else tagManager.open({ paths: () => { knowledgePages.complete(); return tagsWithPaths(tags, notes); }, changeTag: changeKnowledgeTag });
 };
 $('knowledge-tag-rejections').onclick = attempt(() => {
   if (!confirm(rejectedTagActions.join('、') + ' 未能写入电脑。清除失败操作并按电脑端标签重新核对？知识原稿会保留。')) return;
@@ -703,7 +737,11 @@ function hasBody(node) {
 }
 
 $('new').onclick = attempt(() => screen === 'works' ? workEditor.create() : screen === 'journal' ? journal.create() : openDraft({ id: crypto.randomUUID(), revision: null }));
-$('search').oninput = renderList;
+let searchTimer;
+$('search').oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(attempt(() => renderList()), 180);
+};
 $('work-search').oninput = renderWorks;
 for (const pane of [$('body'), $('work-note')]) pane.onclick = event => {
   if (event.target.closest('a')) event.preventDefault();
@@ -724,7 +762,7 @@ $('remove').onclick = attempt(() => {
   if (!confirm(prompt)) return;
   call(syncState.readonly ? 'outboxDelete' : 'delete', { id: current.id, revision: current.revision,
     metadataVersion: current.metadataVersion, impact: current.impact });
-  refresh();
+  patchKnowledge(current.id, call('noteAfterDelete', { journal: false, id: current.id }).note, current);
   backDetail();
 });
 $('image').onchange = attempt(async () => {
@@ -783,8 +821,9 @@ $('save').onclick = attempt(async () => {
     } else call(syncState.readonly ? 'outboxSave' : 'save', input);
     editor.destroy();
     editor = undefined;
-    refresh();
+    const previous = current.revision ? current : null;
     read(current.id);
+    patchKnowledge(current.id, current, previous);
   } finally {
     saving = $('save').disabled = false;
     editor?.setEditable(true);
@@ -850,7 +889,8 @@ function refreshSync() {
   $('sync-upload').disabled = syncBusy || !syncState.paired;
 }
 
-const pendingCount = () => journalPending + pendingTags + works.filter(work => work.queueStatus).length + notes.filter(note => note.queueStatus).length;
+const pendingCount = () => journalPending + pendingTags + works.filter(work => work.queueStatus).length +
+  (catalogLoaded ? knowledgePages.pending() : notes.filter(note => note.queueStatus).length);
 function renderSyncButton() {
   const button = $('sync-quick');
   const count = pendingCount();
@@ -922,7 +962,7 @@ window.chronicleSyncError = message => {
   refreshSync();
   refreshAfterSync();
   void refreshJournal().catch(report);
-  const pending = notes.concat(works);
+  const pending = syncState.readonly ? call('queueStatuses').rows : [];
   const uploaded = pending.some(note => note.queueStatus === 'uploaded');
   const unknown = pending.some(note => note.queueStatus === 'unknown');
   const detail = uploaded ? '已有资料上传，手机副本尚待更新。' :
@@ -959,6 +999,7 @@ function refreshAfterSync() {
   refresh();
   if (screen === 'reader' || screen === 'work-reader') {
     const knowledge = screen === 'reader';
+    if (knowledge && !notes.some(note => note.id === activeId)) knowledgePages.complete();
     if (!(knowledge ? notes : works).some(row => row.id === activeId)) {
       history.length = 0;
       view(page);
@@ -997,6 +1038,7 @@ window.chronicleImportReady = async ready => {
       return;
     }
     call('importCommit');
+    journalLoaded = false;
     refresh();
     history.length = 0;
     page = 'works';

@@ -55,8 +55,7 @@ public class MainActivity extends Activity {
             lanSync = new LanSync(this);
             library = lanSync.openActive();
             outbox = new Outbox(this);
-            if (lanSync.isReplica() && outbox.items(lanSync.libraryId()).stream()
-                    .anyMatch(item -> item.status().equals("uploaded"))) {
+            if (lanSync.isReplica() && outbox.hasUploaded(lanSync.libraryId())) {
                 // A process exit can happen after the pointer was installed and before queue cleanup.
                 // On failure, keep the queue and let the next manual sync retry reconciliation.
                 try { lanSync.reconcileOutbox(library, outbox); } catch (Exception ignored) {}
@@ -193,6 +192,24 @@ public class MainActivity extends Activity {
                     }
                     JSONObject value = switch (operation) {
                         case "list" -> listing();
+                        case "noteAfterDelete" -> {
+                            String id = input.getString("id");
+                            boolean journal = input.getBoolean("journal");
+                            String queued = journal ? "journal:" + id : id;
+                            String sql = journal ? "SELECT id FROM journal WHERE id=?" : "SELECT id FROM knowledge WHERE id=?";
+                            JSONObject result = new JSONObject();
+                            if (lanSync.isReplica() && (outbox.find(lanSync.libraryId(), queued) != null ||
+                                    Library.scalar(library.getReadableDatabase(), sql, id) != null)) {
+                                result.put("note", journal ? new JournalBridge(library, outbox, lanSync).get(input) :
+                                        outbox.knowledgeDetail(lanSync.libraryId(), library, id));
+                            }
+                            yield result;
+                        }
+                        case "queueStatuses" -> new JSONObject().put("rows", lanSync.isReplica() ?
+                                outbox.statuses(lanSync.libraryId()) : new org.json.JSONArray());
+                        case "noteWindow" -> NoteList.window(library, outbox, lanSync.isReplica() ? lanSync.libraryId() : null,
+                                input.getBoolean("journal"), input.getInt("offset"));
+                        case "notePage" -> NoteList.page(library, outbox, lanSync.isReplica() ? lanSync.libraryId() : null, input);
                         case "listWorks" -> worksListing();
                         case "journalList" -> new JournalBridge(library, outbox, lanSync).list();
                         case "journalGet" -> new JournalBridge(library, outbox, lanSync).get(input);
@@ -306,25 +323,9 @@ public class MainActivity extends Activity {
     private JSONObject listing() throws Exception {
         JSONObject value = library.list();
         if (!lanSync.isReplica()) return value;
-        var original = value.getJSONArray("notes");
-        var notes = new org.json.JSONArray();
-        var ids = new java.util.HashSet<String>();
-        var items = outbox.items(lanSync.libraryId());
-        for (Outbox.Item pending : items) {
-            if (pending.id().contains(":")) continue;
-            JSONObject row = outbox.view(pending);
-            row.remove("document");
-            row.remove("images");
-            row.remove("assets");
-            notes.put(row);
-            ids.add(pending.id());
-        }
-        for (int i = 0; i < original.length(); i++) {
-            JSONObject row = original.getJSONObject(i);
-            if (!ids.contains(row.getString("id"))) notes.put(row);
-        }
-        WorkBridge.project(value, items);
-        return Outbox.projectTags(value.put("notes", notes), items, "knowledge-tag:");
+        String key = lanSync.libraryId();
+        WorkBridge.project(value, outbox.projectionItems(key, "work:"));
+        return NoteList.merge(value, outbox, key, false);
     }
 
     private JSONObject worksListing() throws Exception {
@@ -332,11 +333,14 @@ public class MainActivity extends Activity {
         int journalPending = 0;
         JSONObject value = new JSONObject().put("works", library.listWorks()).put("notes", pending);
         if (lanSync.isReplica()) {
-            var items = outbox.items(lanSync.libraryId());
-            WorkBridge.project(value, items);
-            for (Outbox.Item item : items) {
-                if (item.id().startsWith("journal:") || item.id().startsWith("journal-tag:")) journalPending++;
-                else if (!item.id().startsWith("work:")) pending.put(new JSONObject().put("queueStatus", item.status()));
+            String key = lanSync.libraryId();
+            WorkBridge.project(value, outbox.projectionItems(key, "work:"));
+            var items = outbox.statuses(key);
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                String id = item.getString("id");
+                if (id.startsWith("journal:") || id.startsWith("journal-tag:")) journalPending++;
+                else if (!id.startsWith("work:")) pending.put(item);
             }
         }
         return value.put("journalPending", journalPending);

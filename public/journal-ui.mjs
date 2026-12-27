@@ -327,11 +327,15 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
   const dialog = find('#tag-dialog');
   if (mobile) document.body.append(dialog);
   const manager = createTagManager(dialog, {
-    paths: () => tags, itemLabel: '随记',
+    paths() {
+      if (!mobile) return tags;
+      mobile.pages.complete();
+      return tagsWithPaths(tags, notes);
+    },
+    itemLabel: '随记',
     async changeTag(id, method, payload) {
       const result = await api.tag(id, method, payload);
       await refresh();
-      onChange();
       return result;
     },
   });
@@ -375,14 +379,14 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
     },
   });
 
-  function draw() {
+  function draw(reset = true, change) {
     if (mobile) {
-      const { rows, filterCount } = mobile.results(notes, tags, search.value, selection.value);
+      const { rows, filterCount } = mobile.results(notes, tags, search.value, selection.value, change);
       control('filter').textContent = filterCount ? `筛选 · ${filterCount}` : '筛选';
-      find('.journal-summary').textContent = `${filterCount ? '筛选结果' : '全部随记'} · ${rows.length} 条`;
-      results.replaceChildren(...(rows.length ? rows.map(note =>
-        mobile.card(note, tags, stateLabel(note), safe(() => read(note.id)))) :
-        [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的随记' : '暂无随记' })]));
+      mobile.pages.show(results, rows, note =>
+        mobile.card(note, tags, stateLabel(note), safe(() => read(note.id))),
+        search.value.trim() || filterCount ? '没有匹配的随记' : '暂无随记', reset);
+      find('.journal-summary').textContent = (filterCount ? '筛选结果' : '全部随记') + ' · ' + mobile.pages.count() + ' 条';
       return;
     }
     results.after(reader);
@@ -399,6 +403,16 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
     desktopUrl();
   }
 
+  let pendingTags = 0;
+  function pendingCount() {
+    return mobile.pages.pending() + pendingTags;
+  }
+  function patchMobile(id, detail, previous) {
+    const row = mobile.pages.replace(id, detail, previous);
+    draw(false, { id, row });
+    onChange(pendingCount());
+  }
+
   async function refresh() {
     if (pages) return pages.load();
     const state = await api.list();
@@ -411,7 +425,10 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
     if (state.upgradeRequired) status.textContent = '请先同步新版电脑资料库。';
     else if (status.textContent === '请先同步新版电脑资料库。') status.textContent = '';
     draw();
-    return notes.filter(note => note.queueStatus).length + (state.pendingTags ?? 0);
+    pendingTags = state.pendingTags ?? 0;
+    const pending = pendingCount();
+    onChange(pending);
+    return pending;
   }
 
   let readerVersion = 0;
@@ -501,7 +518,11 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
     else show(list);
     return true;
   }
-  search.oninput = mobile ? draw : () => pages.filter(160);
+  let timer;
+  search.oninput = mobile ? () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => draw(), 180);
+  } : () => pages.filter(160);
   if (selection) selection.onchange = draw;
   else {
     control('all').onclick = () => browse('');
@@ -520,7 +541,6 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
     if (!confirm('清除未能同步的标签操作？')) return;
     await api.clearTags();
     await refresh();
-    onChange();
   });
   const create = safe(() => {
     if (!available) return;
@@ -538,8 +558,7 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
       await pages.patch(current, removed);
       return;
     }
-    await refresh();
-    onChange();
+    patchMobile(current.id, api.afterDelete(current.id), current);
     show(list);
   });
   if (!mobile) {
@@ -602,9 +621,9 @@ export function mountJournal(host, { api, createRichEditor, render, desktopPages
         if (await pages.patch(current, saved)) await read(current.id, saved);
         return;
       }
-      await refresh();
-      onChange();
+      const previous = current.revision ? current : null;
       await read(current.id);
+      patchMobile(current.id, current, previous);
     } finally { editor?.setEditable(true); }
   });
   async function restoreDesktop() {

@@ -13,6 +13,17 @@ final class BridgeContract {
     static JSONObject parse(String operation, String payload) throws Exception {
         JSONObject input = new JSONObject(payload);
         switch (operation) {
+            case "noteWindow" -> check(input.opt("journal") instanceof Boolean &&
+                    input.opt("offset") instanceof Integer offset && offset >= 0, "列表范围无效");
+            case "noteAfterDelete" -> token(input, "id", input.getBoolean("journal") ? UUID : ID, false);
+            case "notePage" -> {
+                check(input.opt("journal") instanceof Boolean, "列表类型无效");
+                JSONArray ids = input.optJSONArray("ids");
+                check(ids != null && ids.length() <= 40, "每次最多读取 40 条");
+                for (int i = 0; i < ids.length(); i++) {
+                    check(ids.opt(i) instanceof String id && id.matches(input.getBoolean("journal") ? UUID : ID), "列表标识无效");
+                }
+            }
             case "journalTag", "knowledgeTag" -> {
                 String tagId = operation.equals("journalTag") ? UUID : ID;
                 boolean noId = input.isNull("id") || "".equals(input.opt("id"));
