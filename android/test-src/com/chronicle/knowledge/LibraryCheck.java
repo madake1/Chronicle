@@ -607,6 +607,41 @@ public final class LibraryCheck extends Instrumentation {
         }
     }
 
+    private void verifySharedQueue(Context context, Library replica, String png) throws Exception {
+        File directory = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "image-queue-").toFile();
+        Context isolated = new ContextWrapper(context) {
+            @Override public File getNoBackupFilesDir() { return directory; }
+        };
+        String library = UUID.randomUUID().toString();
+        String a = UUID.randomUUID().toString(), b = UUID.randomUUID().toString();
+        String hash = null;
+        try (Outbox queue = new Outbox(isolated)) {
+            for (String id : new String[]{a, b}) {
+                queue.beginEdit(library, id);
+                JSONObject asset = queue.upload(library, new JSONObject().put("id", id).put("mime", "image/png").put("data", png));
+                hash = asset.getString("attachmentId");
+                JSONObject embed = new JSONObject().put("type", "image").put("attrs", asset);
+                JSONObject paragraph = new JSONObject().put("type", "paragraph").put("content", new JSONArray().put(embed));
+                JSONObject body = new JSONObject().put("type", "doc").put("content", new JSONArray().put(paragraph));
+                JSONObject draft = new JSONObject().put("id", id).put("title", "QA").put("tagIds", new JSONArray()).put("document", body);
+                queue.save(library, draft, replica);
+                queue.beginEdit(library, id);
+                queue.save(library, draft.put("title", "Revised"), replica);
+            }
+            Outbox.Item item = queue.find(library, b);
+            queue.freeze(library, item);
+            queue.delete(library, a);
+            check(queue.bytes(hash) != null, "unknown operation protects shared queue image");
+            queue.record(library, item, new JSONObject().put("opId", item.op()).put("knowledgeId", b)
+                    .put("libraryId", library).put("hash", item.hash()).put("status", "rejected"));
+            queue.delete(library, b);
+            check(queue.bytes(hash) == null, "last queued reference removed");
+        } finally {
+            SQLiteDatabase.deleteDatabase(new File(directory, "chronicle-outbox.sqlite"));
+            directory.delete();
+        }
+    }
+
     private void verifyLibrary(Context context, String database) throws Exception {
         String id = UUID.randomUUID().toString();
         String unrelated = UUID.randomUUID().toString();
@@ -618,6 +653,7 @@ public final class LibraryCheck extends Instrumentation {
             String parent = library.tag(new JSONObject().put("name", "合成一级").put("parentId", JSONObject.NULL)).getString("id");
             String child = library.tag(new JSONObject().put("name", "合成二级").put("parentId", parent)).getString("id");
             String png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=";
+            verifySharedQueue(context, library, png);
             JSONObject image = library.upload(new JSONObject().put("id", id).put("mime", "image/png").put("data", png));
             name = image.getString("name");
             check(image.getString("attachmentId").equals("c2d5e4dd4d7a2b3d05a71b56c87bdba788336d052dc79002b37113c1f26a6e9e"), "image hash");
@@ -628,7 +664,13 @@ public final class LibraryCheck extends Instrumentation {
             JSONObject body = new JSONObject().put("type", "doc").put("content", new JSONArray().put(paragraph));
             update = new JSONObject().put("id", id).put("title", "合成知识").put("revision", JSONObject.NULL)
                     .put("tagIds", new JSONArray().put(child)).put("document", body);
+            JSONObject waiting = library.upload(new JSONObject().put("id", id).put("mime", "image/png").put("data", png));
             revision = library.save(update).getString("revision");
+            var dbForImages = library.getReadableDatabase();
+            check(Library.scalar(dbForImages, "SELECT image_id FROM draft_images WHERE name=?", waiting.getString("name")) != null,
+                    "save preserves another draft");
+            library.discard(waiting.put("id", id));
+            check(library.image(id, name) != null, "draft discard preserves committed image");
             try {
                 library.save(update);
                 throw new AssertionError("stale revision accepted");
@@ -695,6 +737,7 @@ public final class LibraryCheck extends Instrumentation {
             JSONObject entry = journal.get(id);
             check(reopened.journalImage(id, entry.getJSONObject("assets").keys().next()) != null, "knowledge delete preserves journal image");
             journal.remove(entry);
+            check(Library.scalar(reopened.getReadableDatabase(), "SELECT id FROM images LIMIT 1") == null, "last image collected");
             check(journal.list().getJSONArray("notes").length() == 0, "journal deleted");
         }
     }

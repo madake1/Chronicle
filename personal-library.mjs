@@ -141,11 +141,37 @@ export const libraryMigrations = [`
   CREATE INDEX journal_images_image ON journal_images(image_id);
 `];
 
-export function transaction(db, action) {
+// Connection-local triggers see FK cascades too. Record lost references, never
+// delete a BLOB until all owners have finished writing in this transaction.
+const imageCollectors = new WeakMap();
+function installImageCollector(db) {
+  db.exec('CREATE TEMP TABLE lost_images(id TEXT PRIMARY KEY) WITHOUT ROWID');
+  for (const table of ['document_images', 'journal_images', 'draft_images']) {
+    db.exec(`CREATE TEMP TRIGGER lost_${table} AFTER DELETE ON main.${table}
+      BEGIN
+        INSERT INTO lost_images VALUES (OLD.image_id) ON CONFLICT DO NOTHING;
+      END`);
+  }
+  const expire = db.prepare(`DELETE FROM draft_images WHERE (owner_key,name) IN
+    (SELECT owner_key,name FROM draft_images INDEXED BY draft_images_expiry
+     WHERE expires_at <= ? ORDER BY expires_at LIMIT 128)`);
+  const drain = db.prepare('DELETE FROM lost_images RETURNING id');
+  const remove = db.prepare(`DELETE FROM images WHERE id=?
+    AND NOT EXISTS (SELECT 1 FROM document_images WHERE image_id=images.id)
+    AND NOT EXISTS (SELECT 1 FROM journal_images WHERE image_id=images.id)
+    AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id=images.id)`);
+  imageCollectors.set(db, () => {
+    expire.run(Date.now());
+    for (const { id } of drain.all()) remove.run(id);
+  });
+}
+
+export function transaction(db, action, { maintainImages = true } = {}) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = action();
     if (result?.then) throw new TypeError('SQLite transaction callback must be synchronous');
+    if (maintainImages) imageCollectors.get(db)?.();
     db.exec('COMMIT');
     return result;
   } catch (error) {
@@ -208,6 +234,7 @@ export async function openLibrary(file, { mode, initialize = false } = {}) {
   const db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
   try {
     prepareLibrary(db, mode, initialize);
+    installImageCollector(db);
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     return db;
   } catch (error) {
@@ -292,9 +319,11 @@ export function syncDocumentImages(db, documentId, names, now = Date.now()) {
   }
 }
 
-export function collectUnreferencedImages(db, now = Date.now(), ownTransaction = true) {
+// Explicit full repair, including historical orphans with no deletion event.
+export function collectUnreferencedImages(db, now = Date.now()) {
   const collect = () => {
     db.prepare('DELETE FROM draft_images WHERE expires_at <= ?').run(now);
+    db.exec('DELETE FROM temp.lost_images');
     return db.prepare(`
       DELETE FROM images
       WHERE NOT EXISTS (SELECT 1 FROM document_images WHERE image_id = images.id)
@@ -302,5 +331,5 @@ export function collectUnreferencedImages(db, now = Date.now(), ownTransaction =
         AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id = images.id)
     `).run().changes;
   };
-  return ownTransaction ? transaction(db, collect) : collect();
+  return transaction(db, collect, { maintainImages: false });
 }

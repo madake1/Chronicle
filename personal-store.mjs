@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NoteError, validateImage } from './note-files.mjs';
 import { documentFormatVersion } from './personal-document.mjs';
 import { validatePersonalDocument } from './personal-document-schema.mjs';
-import { collectUnreferencedImages, stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
+import { stageImage, syncDocumentImages, transaction } from './personal-library.mjs';
 
 const imageAlias = /^[a-f0-9-]{36}\.(png|jpg|gif|webp)$/;
 const leaseDuration = 24 * 60 * 60 * 1000;
@@ -16,11 +16,7 @@ export function personalStore(db) {
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const get = (sql, ...params) => db.prepare(sql).get(...params);
   const run = (sql, ...params) => db.prepare(sql).run(...params);
-  const mutate = operation => transaction(db, () => {
-    const result = operation();
-    collectUnreferencedImages(db, Date.now(), false);
-    return result;
-  });
+  const mutate = operation => transaction(db, operation);
 
   function image(owner, name, draft = false) {
     if (!imageAlias.test(name)) return null;
@@ -126,7 +122,6 @@ export function personalStore(db) {
           deleting ? '作品、笔记或关联已变更，请重新核对后删除' : '这部作品已变更，请刷新后核对再保存');
         if (deleting) {
           removeWork(id);
-          collectUnreferencedImages(db, Date.now(), false);
         } else {
           run('UPDATE works SET metadata=? WHERE id=?', JSON.stringify(work), id);
         }
@@ -224,7 +219,6 @@ export function personalStore(db) {
       }
     }
     run('UPDATE library SET versioned_writes=1 WHERE singleton=1');
-    collectUnreferencedImages(db, Date.now(), false);
   }
 
   function linkedKnowledge(workId) {
@@ -406,7 +400,6 @@ export function personalStore(db) {
     for (const target of old) run('DELETE FROM relations WHERE first=? AND second=?', owner, target);
     if (source) {
       writeDocument(owner, { knowledge: id }, source, revision);
-      collectUnreferencedImages(db, Date.now(), false);
     }
   }
 
@@ -462,7 +455,6 @@ export function personalStore(db) {
     if (changes.includes('document')) {
       const owner = knowledgeDocument(id);
       writeSyncDocument(owner, { knowledge: id }, document, images, revision, staged);
-      collectUnreferencedImages(db, Date.now(), false);
     }
     metadata.updatedAt = at;
     run('UPDATE knowledge SET metadata=? WHERE id=?', JSON.stringify(metadata), id);
@@ -473,7 +465,6 @@ export function personalStore(db) {
     run('DELETE FROM draft_images WHERE owner_key=?', knowledgeDocument(id));
     // article_blocks.knowledge_id uses ON DELETE SET NULL, retaining position, hint and original ID.
     run('DELETE FROM knowledge WHERE id=?', id);
-    collectUnreferencedImages(db, Date.now(), false);
   }
 
   function checkSyncTag(id, { before, after, impact }) {

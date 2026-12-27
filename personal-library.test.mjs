@@ -90,16 +90,17 @@ test('shared images use one BLOB and survive until the last committed or draft r
           ('knowledge:b', 'b', 'r1', 1, '{"type":"doc"}');
       `);
       const bytes = Buffer.from('synthetic binary');
-      const stage = (owner, name) => stageImage(db, { owner, name, mime: 'image/png', bytes, expiresAt: 10 });
+      const now = Date.now(), expiresAt = now + 60_000;
+      const stage = (owner, name) => stageImage(db, { owner, name, mime: 'image/png', bytes, expiresAt });
       const first = stage('knowledge:a', 'a.png');
       assert.equal(stage('knowledge:b', 'b.png'), first);
       assert.equal(db.prepare('SELECT count(*) AS total FROM images').get().total, 1);
-      assert.throws(() => transaction(db, () => syncDocumentImages(db, 'knowledge:b', ['a.png'], 1)), /附件不属于/);
-      transaction(db, () => syncDocumentImages(db, 'knowledge:a', ['a.png'], 1));
-      assert.equal(collectUnreferencedImages(db, 2), 0);
-      transaction(db, () => syncDocumentImages(db, 'knowledge:a', [], 3));
-      assert.equal(collectUnreferencedImages(db, 4), 0);
-      assert.equal(collectUnreferencedImages(db, 10), 1);
+      assert.throws(() => transaction(db, () => syncDocumentImages(db, 'knowledge:b', ['a.png'], now)), /附件不属于/);
+      transaction(db, () => syncDocumentImages(db, 'knowledge:a', ['a.png'], now));
+      assert.equal(collectUnreferencedImages(db, now), 0);
+      transaction(db, () => syncDocumentImages(db, 'knowledge:a', [], now));
+      assert.equal(collectUnreferencedImages(db, expiresAt - 1), 0);
+      assert.equal(collectUnreferencedImages(db, expiresAt), 1);
       checkLibrary(db);
     } finally {
       db.close();

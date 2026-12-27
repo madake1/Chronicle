@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NoteError } from './note-files.mjs';
 import { checkDocument, renderPersonalDocument, validatePersonalDocument } from './personal-document-schema.mjs';
-import { collectUnreferencedImages, transaction } from './personal-library.mjs';
+import { transaction } from './personal-library.mjs';
 import { imageLimit, noteLimit } from './note-storage.mjs';
 
 export const journalId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -60,15 +60,17 @@ export function journalStore(db) {
     input.tagIds.forEach((tagId, index) => addTag.run(id, tagId, index));
     db.prepare('DELETE FROM journal_images WHERE entry_id = ?').run(id);
     const addImage = db.prepare('INSERT INTO journal_images VALUES (?, ?, ?)');
-    for (const name of attachments) addImage.run(id, name, resolve(name));
-    db.prepare('DELETE FROM draft_images WHERE owner_key = ?').run(owner(id));
-    collectUnreferencedImages(db, Date.now(), false);
+    const consume = db.prepare('DELETE FROM draft_images WHERE owner_key = ? AND name = ? AND image_id = ?');
+    for (const name of attachments) {
+      const hash = resolve(name);
+      addImage.run(id, name, hash);
+      if (!manifest) consume.run(owner(id), name, hash);
+    }
     return get(id);
   }
   function remove(id) {
     db.prepare('DELETE FROM journal WHERE id = ?').run(id);
     db.prepare('DELETE FROM draft_images WHERE owner_key = ?').run(owner(id));
-    collectUnreferencedImages(db, Date.now(), false);
   }
   function changeTag(id, input, creating = false) {
     const existing = id ? tag.get(id) : null;
@@ -139,7 +141,7 @@ export function journalHandler({ db, store, readBody, readJson, queueWrite, send
         return queueWrite(() => send(res, 201, store.uploadDocumentImage(journal.owner(id), bytes, req.headers['content-type'])));
       }
       if (name && method === 'DELETE') return queueWrite(() => {
-        db.prepare('DELETE FROM draft_images WHERE owner_key = ? AND name = ?').run(journal.owner(id), name);
+        store.discardDraftImage(journal.owner(id), name);
         return send(res, 200, {});
       });
     } else {

@@ -70,7 +70,7 @@ final class Journal {
 
     JSONObject remove(JSONObject input) throws Exception {
         String id = input.getString("id");
-        return library.transaction(db -> {
+        return library.imageTransaction(Library.journalOwner(id), id, null, db -> {
             require(input.getString("revision").equals(Library.scalar(db, "SELECT revision FROM journal WHERE id = ?", id)),
                     "手记已变更，请重新打开后核对");
             db.execSQL("DELETE FROM journal WHERE id = ?", new Object[]{id});

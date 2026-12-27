@@ -333,6 +333,8 @@ final class Outbox implements AutoCloseable {
             db.execSQL("INSERT INTO pending VALUES (?, ?, ?, 'draft', ?, ?, NULL) " +
                     "ON CONFLICT(library,id) DO UPDATE SET op=excluded.op,status='draft',payload=excluded.payload," +
                     "hash=excluded.hash,receipt=NULL", new Object[]{library, id, op, payload, hash});
+            Set<String> candidates = new HashSet<>();
+            rememberImages(candidates, library, id);
             db.execSQL("DELETE FROM attachment WHERE library=? AND id=?", new Object[]{library, id});
             for (var alias : aliases.entrySet()) {
                 Library.Upload fresh = draftImages.get(alias.getKey());
@@ -342,7 +344,8 @@ final class Outbox implements AutoCloseable {
                 db.execSQL("INSERT INTO attachment VALUES (?, ?, ?, ?)",
                         new Object[]{library, id, alias.getKey(), alias.getValue()});
             }
-            collectImages();
+            candidates.removeAll(hashes); // Reattached by this draft, possibly under another name.
+            collectImages(candidates);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
         stopEdit();
@@ -544,6 +547,7 @@ final class Outbox implements AutoCloseable {
     void reconcile(String library, Library current, boolean checkedSnapshot) throws Exception {
         db.beginTransaction();
         try {
+            Set<String> candidates = new HashSet<>();
             for (Item item : items(library)) {
                 if (!item.status.equals("uploaded")) continue;
                 Operation operation = Operation.decode(item);
@@ -563,10 +567,11 @@ final class Outbox implements AutoCloseable {
                     };
                 };
                 if (installed) {
+                    rememberImages(candidates, library, item.id);
                     db.execSQL("DELETE FROM pending WHERE library=? AND op=?", new Object[]{library, item.op});
                 }
             }
-            collectImages();
+            collectImages(candidates);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }
@@ -580,14 +585,23 @@ final class Outbox implements AutoCloseable {
         }
         db.beginTransaction();
         try {
+            Set<String> candidates = new HashSet<>();
+            rememberImages(candidates, library, id);
             db.execSQL("DELETE FROM pending WHERE library=? AND id=?", new Object[]{library, id});
-            collectImages();
+            collectImages(candidates);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }
 
-    private void collectImages() {
-        db.execSQL("DELETE FROM image WHERE NOT EXISTS (SELECT 1 FROM attachment WHERE attachment.hash=image.hash)");
+    private void rememberImages(Set<String> candidates, String library, String id) {
+        try (Cursor rows = db.rawQuery("SELECT hash FROM attachment WHERE library=? AND id=?", new String[]{library, id})) {
+            while (rows.moveToNext()) candidates.add(rows.getString(0));
+        }
+    }
+
+    private void collectImages(Set<String> candidates) {
+        for (String hash : candidates) db.execSQL("DELETE FROM image WHERE hash=? AND NOT EXISTS " +
+                "(SELECT 1 FROM attachment WHERE attachment.hash=image.hash)", new Object[]{hash});
     }
 
     void export(java.io.OutputStream output) throws Exception {

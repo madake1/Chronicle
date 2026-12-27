@@ -37,6 +37,14 @@ function tagPaths(tags) {
 
 export function createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite }) {
   const read = store.readKnowledge;
+  // The commit also drains image candidates, which can advance total_changes().
+  function writeWithStamp(action) {
+    return queueWrite(() => {
+      const result = store.atomic(action);
+      if (result.before) result.stamp = store.listStamp();
+      return result;
+    });
+  }
   function structuredContent(note) {
     const saved = store.readStructuredDocument(knowledgeDocument(note.id));
     if (!saved) throw new Error('知识条目缺少正文');
@@ -245,7 +253,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       let image = false;
       node.descendants(child => { if (child.type.name === 'image' && child.attrs.attachmentId) image = true; });
       if (!plainText(node).trim() && !image) fail(400, '请填写正文');
-      const entry = await queueWrite(() => store.atomic(() => {
+      const entry = await writeWithStamp(() => {
         const before = input.metadata?.listStamp ? store.listStamp() : null;
         const previous = store.readEntry(id);
         if (input.revision !== (previous?.note.revision ?? null)) fail(409, '知识已变更，请重新打开后核对');
@@ -258,11 +266,11 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
         if (before) {
           const text = plainText(node);
           const query = input.metadata.listQuery;
-          Object.assign(result, { excerpt: excerpt(text), before, stamp: store.listStamp(),
+          Object.assign(result, { excerpt: excerpt(text), before,
             bodyMatches: typeof query === 'string' && text.toLowerCase().includes(query.toLowerCase()) });
         }
         return result;
-      }));
+      });
       return send(response, 200, entry);
     }
     if (method === 'PUT' && suffix === 'metadata' && !name) {
@@ -277,7 +285,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       return send(response, 200, saved);
     }
     if (method === 'DELETE' && !suffix) {
-      const result = await queueWrite(() => store.atomic(() => {
+      const result = await writeWithStamp(() => {
         const before = url.searchParams.has('listStamp') ? store.listStamp() : null;
         const { note, links } = requireEntry(id);
         if (url.searchParams.get('revision') !== note.revision ||
@@ -288,8 +296,8 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
           fail(409, '专题引用已变更，请重新确认删除影响');
         }
         store.removeKnowledge(id);
-        return before ? { deleted: true, before, stamp: store.listStamp() } : { deleted: true };
-      }));
+        return before ? { deleted: true, before } : { deleted: true };
+      });
       return send(response, 200, result);
     }
     fail(404, '找不到知识库接口');

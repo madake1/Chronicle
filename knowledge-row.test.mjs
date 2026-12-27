@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
+import { StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,42 +32,46 @@ function seed(db, size) {
 
 function meter(db) {
   const queries = [];
-  const connection = {
-    get isTransaction() { return db.isTransaction; },
-    exec(sql) { queries.push([sql, []]); return db.exec(sql); },
-    prepare(sql) {
-      const stmt = db.prepare(sql);
-      return Object.fromEntries(['run', 'get', 'all'].map(method => [method, (...args) => {
-        queries.push([sql, args]);
-        return stmt[method](...args);
-      }]));
-    },
-  };
   const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
   const rows = {};
   async function measure(name, operation) {
     queries.length = 0;
-    const before = changes(), start = performance.now();
-    const result = await operation();
+    const before = changes();
+    const hooks = ['get', 'run', 'all', 'iterate'].map(method => {
+      const original = StatementSync.prototype[method];
+      return mock.method(StatementSync.prototype, method, function (...args) {
+        queries.push([this.sourceSQL, args]);
+        return original.apply(this, args);
+      });
+    });
+    const exec = db.exec.bind(db);
+    hooks.push(mock.method(db, 'exec', sql => {
+      queries.push([sql, []]);
+      return exec(sql);
+    }));
+    const start = performance.now();
+    let result;
+    try { result = await operation(); }
+    finally { for (const hook of hooks) hook.mock.restore(); }
     const ms = performance.now() - start;
     rows[name] = [queries.length, changes() - before, +ms.toFixed(3)];
     for (const [sql, args] of queries) {
       if (!/^\s*(SELECT|UPDATE|DELETE|INSERT)/i.test(sql)) continue;
       const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args);
       for (const { detail } of plan) {
-        if (/^SCAN (images|draft_images)\b/.test(detail)) continue;
+        if (detail === 'SCAN lost_images') continue; // Transaction-local candidate set only.
         assert.doesNotMatch(detail, /^SCAN /, sql + ' → ' + detail);
       }
     }
     return result;
   }
-  return { connection, rows, measure };
+  return { rows, measure };
 }
 
 async function scenario(db, size) {
   seed(db, size);
-  const { connection, rows, measure } = meter(db);
-  const store = personalStore(connection);
+  const { rows, measure } = meter(db);
+  const store = personalStore(db);
   store.writeWorks([{ id: 'w', title: 'w', segments: [] }], true);
   const deps = { store, readWorks: store.readWorks, queueWrite: fn => fn(), readJson: req => req.body,
     send: (_, status, value) => { assert.ok(status < 300); return value; } };

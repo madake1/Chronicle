@@ -143,10 +143,27 @@ final class Library extends SQLiteOpenHelper {
         return out.toString();
     }
 
-    private static void sweep(SQLiteDatabase db) {
-        db.execSQL("DELETE FROM draft_images WHERE expires_at <= ?", new Object[]{System.currentTimeMillis()});
-        db.execSQL("DELETE FROM images WHERE NOT EXISTS (SELECT 1 FROM document_images WHERE image_id = images.id) " +
-                "AND NOT EXISTS (SELECT 1 FROM journal_images WHERE image_id = images.id) AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id = images.id)");
+    private static void remember(SQLiteDatabase db, LinkedHashSet<String> ids, String query, String... args) {
+        try (Cursor rows = db.rawQuery(query, args)) {
+            while (rows.moveToNext()) ids.add(rows.getString(0));
+        }
+    }
+
+    private static void sweep(SQLiteDatabase db, LinkedHashSet<String> ids) {
+        // Use the expiry index to bound the batch. Delete only the aliases actually selected.
+        var expired = new java.util.ArrayList<String[]>();
+        try (Cursor rows = db.rawQuery("SELECT owner_key,name,image_id FROM draft_images INDEXED BY draft_images_expiry " +
+                "WHERE expires_at<=? ORDER BY expires_at LIMIT 128", new String[]{Long.toString(System.currentTimeMillis())})) {
+            while (rows.moveToNext()) {
+                expired.add(new String[]{rows.getString(0), rows.getString(1)});
+                ids.add(rows.getString(2));
+            }
+        }
+        for (String[] key : expired) db.execSQL("DELETE FROM draft_images WHERE owner_key=? AND name=?", key);
+        for (String hash : ids) db.execSQL("DELETE FROM images WHERE id=? " +
+                "AND NOT EXISTS (SELECT 1 FROM document_images WHERE image_id=images.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM journal_images WHERE image_id=images.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM draft_images WHERE image_id=images.id)", new Object[]{hash});
     }
 
     interface Write {
@@ -154,11 +171,23 @@ final class Library extends SQLiteOpenHelper {
     }
 
     JSONObject transaction(Write action) throws Exception {
+        return imageTransaction(null, null, null, action);
+    }
+
+    JSONObject imageTransaction(String key, String journalId, String discardName, Write action) throws Exception {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            var ids = new LinkedHashSet<String>();
+            if (discardName != null) {
+                remember(db, ids, "SELECT image_id FROM draft_images WHERE owner_key=? AND name=?", key, discardName);
+            } else if (key != null) {
+                if (journalId == null) remember(db, ids, "SELECT image_id FROM document_images WHERE document_id=?", key);
+                else remember(db, ids, "SELECT image_id FROM journal_images WHERE entry_id=?", journalId);
+                remember(db, ids, "SELECT image_id FROM draft_images WHERE owner_key=?", key);
+            }
             JSONObject result = action.run(db);
-            sweep(db);
+            sweep(db, ids);
             db.setTransactionSuccessful();
             return result;
         } finally {
@@ -359,7 +388,7 @@ final class Library extends SQLiteOpenHelper {
         JSONArray inputTags = input.getJSONArray("tagIds");
         LinkedHashSet<String> tags = new LinkedHashSet<>();
         for (int index = 0; index < inputTags.length(); index++) tags.add(inputTags.getString(index));
-        return transaction(db -> {
+        return imageTransaction(journal || writeBody ? key : null, journal ? id : null, null, db -> {
             if (journal) require(Objects.equals(expected, scalar(db, "SELECT revision FROM journal WHERE id = ?", id)),
                     "手记已变更，请重新打开后核对");
             else checkRevision(db, key, expected);
@@ -384,7 +413,7 @@ final class Library extends SQLiteOpenHelper {
                 db.execSQL("DELETE FROM journal_images WHERE entry_id = ?", new Object[]{id});
                 for (var image : images.entrySet()) db.execSQL("INSERT INTO journal_images VALUES (?, ?, ?)",
                         new Object[]{id, image.getKey(), image.getValue()});
-                db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
+                for (String name : images.keySet()) db.execSQL("DELETE FROM draft_images WHERE owner_key=? AND name=?", new Object[]{key, name});
                 return new JSONObject().put("revision", current);
             }
             String previous = scalar(db, "SELECT metadata FROM knowledge WHERE id = ?", id);
@@ -410,7 +439,7 @@ final class Library extends SQLiteOpenHelper {
             for (Map.Entry<String, String> image : images.entrySet()) {
                 db.execSQL("INSERT INTO document_images VALUES (?, ?, ?)", new Object[]{key, image.getKey(), image.getValue()});
             }
-            db.execSQL("DELETE FROM draft_images WHERE owner_key = ?", new Object[]{key});
+            for (String name : images.keySet()) db.execSQL("DELETE FROM draft_images WHERE owner_key=? AND name=?", new Object[]{key, name});
             return new JSONObject().put("revision", current);
         });
     }
@@ -418,7 +447,7 @@ final class Library extends SQLiteOpenHelper {
     JSONObject wipe(JSONObject input) throws Exception {
         String id = input.getString("id");
         String key = owner(id);
-        return transaction(db -> {
+        return imageTransaction(key, null, null, db -> {
             checkRevision(db, key, input.getString("revision"));
             JSONObject current = KnowledgeBridge.snapshot(this, id);
             require(current.getString("metadataVersion").equals(input.getString("metadataVersion")) &&
@@ -472,7 +501,7 @@ final class Library extends SQLiteOpenHelper {
 
     JSONObject discard(JSONObject input, boolean journal) throws Exception {
         String key = journal ? journalOwner(input.getString("id")) : owner(input.getString("id"));
-        return transaction(db -> {
+        return imageTransaction(key, null, input.getString("name"), db -> {
             db.execSQL("DELETE FROM draft_images WHERE owner_key = ? AND name = ?", new Object[]{key, input.getString("name")});
             return new JSONObject();
         });
