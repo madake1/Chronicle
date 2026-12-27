@@ -1,3 +1,4 @@
+import { listDelta } from './knowledge-list.mjs';
 import { closeToolMenu, link, restoreReading, toolsMenu } from './knowledge-reader.mjs';
 import { chooseArticle, mountTopics, topicHref } from './topics.mjs';
 import { annotationEditor } from './annotation-editor.mjs';
@@ -154,18 +155,74 @@ function renderFilters(result) {
   });
   filters.hidden = !filters.childElementCount;
 }
-async function loadList() {
-  const version = ++listVersion;
+const pageSize = 40;
+const list = $('knowledge-list');
+const more = button('加载更多', () => void loadList(true).catch(report));
+more.className = 'quiet';
+more.hidden = true;
+$('reader').after(more);
+let total = 0, stamp, loading = false, appliedQuery;
+const observer = new IntersectionObserver(entries => {
+  if (entries.at(-1).isIntersecting && !loading && !more.hidden) void loadList(true).catch(report);
+}, { rootMargin: '240px' });
+
+function listQuery() {
   const query = new URLSearchParams();
   if (selectedTag) query.set('tag', selectedTag);
   if (relatedTo) query.set('related', relatedTo);
   if (selectedTopic) query.set('topic', selectedTopic);
   if (collection) query.set('collection', collection);
   if ($('knowledge-search').value.trim()) query.set('q', $('knowledge-search').value.trim());
-  const result = await json(`${base}?${query}`);
-  if (version !== listVersion) return;
+  return query;
+}
+
+function updateBoundary() {
+  $('list-count').textContent = total + ' 条';
+  observer.disconnect();
+  more.hidden = visibleNotes.size >= total;
+  if (!more.hidden) observer.observe(more);
+  if (!total) list.replaceChildren(el('p', '没有符合条件的知识', 'meta'));
+}
+
+async function loadList(append = false, anchor = null) {
+  const query = listQuery();
+  const key = query.toString();
+  if (append && (loading || key !== appliedQuery || visibleNotes.size >= total)) return;
+  const version = ++listVersion;
+  loading = true;
+  more.disabled = true;
+  query.set('limit', pageSize);
+  if (anchor) query.set('anchor', anchor);
+  query.set('offset', append ? visibleNotes.size : 0);
+  let result;
+  try {
+    result = await json(`${base}?${query}`);
+  } catch (error) {
+    if (version === listVersion) throw error;
+    return;
+  } finally {
+    if (version === listVersion) {
+      loading = false;
+      more.disabled = false;
+    }
+  }
+  if (version !== listVersion || key !== listQuery().toString()) return;
+  if (append && result.stamp !== stamp) return refreshCurrent();
+  appliedQuery = key;
+  stamp = result.stamp;
+  total = result.total;
+  if (append) {
+    for (const note of result.notes) {
+      if (!visibleNotes.has(note.id)) list.append(makeRow(note));
+      visibleNotes.add(note.id);
+    }
+    if (selectedNote) placeReader();
+    updateBoundary();
+    return visibleNotes;
+  }
   visibleNotes = new Set(result.notes.map(note => note.id));
-  if (selectedNote && !visibleNotes.has(selectedNote)) closeReader();
+  if (pendingNote && !visibleNotes.has(pendingNote)) supersedeReaderRequest();
+  if (selectedNote && !visibleNotes.has(selectedNote) && !(selectedNote === anchor && result.includesAnchor)) closeReader();
   tags = result.tags;
   if (revealLinkedTag) {
     const parents = new Map(tags.map(tag => [tag.id, tag.parentId]));
@@ -180,60 +237,121 @@ async function loadList() {
   renderFilters(result);
   $('all').setAttribute('aria-pressed', String(!relatedTo && !selectedTag && !selectedTopic && !collection && !$('knowledge-search').value.trim()));
   $('untagged').setAttribute('aria-pressed', String(selectedTag === 'untagged'));
-  $('list-count').textContent = `${result.notes.length} 条`;
-  const rows = result.notes.map(note => {
-    const row = el('article', null, 'knowledge-row');
-    row.dataset.noteId = note.id;
-    const open = button('', () => {
-      if (selectedNote === note.id) closeReader(true);
-      else if (pendingNote === note.id) supersedeReaderRequest();
-      else void showNote(note.id).catch(report);
-    });
-    open.className = 'knowledge-entry';
-    open.setAttribute('aria-expanded', String(note.id === selectedNote && !$('reader').hidden));
-    open.setAttribute('aria-controls', 'reader');
-    const text = el('span', null, 'knowledge-entry-text');
-    text.append(el('strong', note.title || '无标题知识'));
-    if (note.excerpt) text.append(el('span', note.excerpt, 'knowledge-excerpt'));
-    open.append(text);
-    const names = note.tagIds.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean);
-    const footer = el('span', null, 'entry-meta');
-    for (const name of names) footer.append(el('span', name, 'knowledge-tag'));
-    const time = el('time', recordDate.format(new Date(note.createdAt)), 'meta');
-    time.dateTime = note.createdAt;
-    footer.append(time);
-    text.append(footer);
-    row.append(open);
-    return row;
-  });
+  const rows = result.notes.map(makeRow);
   const reader = $('reader');
   const focus = reader.contains(document.activeElement) ? document.activeElement : null;
   closeToolMenu();
   $('knowledge-list').after(reader);
-  $('knowledge-list').replaceChildren(...(rows.length ? rows : [el('p', '没有符合条件的知识', 'meta')]));
+  list.replaceChildren(...rows);
+  updateBoundary();
   placeReader();
   if (!reader.hidden && focus?.isConnected) focus.focus({ preventScroll: true });
-  return visibleNotes;
+  return result.includesAnchor ? new Set([...visibleNotes, anchor]) : visibleNotes;
 }
+function makeRow({ id, createdAt, title, excerpt, tagIds }) {
+  const row = el('article', null, 'knowledge-row');
+  row.dataset.noteId = id;
+  row.dataset.createdAt = createdAt;
+  const open = button('', () => {
+    if (selectedNote === id) closeReader(true);
+    else if (pendingNote === id) supersedeReaderRequest();
+    else void showNote(id).catch(report);
+  });
+  open.className = 'knowledge-entry';
+  open.setAttribute('aria-expanded', String(id === selectedNote && !$('reader').hidden));
+  open.setAttribute('aria-controls', 'reader');
+  const text = el('span', null, 'knowledge-entry-text');
+  text.append(el('strong', title || '无标题知识'));
+  if (excerpt) text.append(el('span', excerpt, 'knowledge-excerpt'));
+  open.append(text);
+  const names = tagIds.map(id => tags.find(tag => tag.id === id)?.name).filter(Boolean);
+  const footer = el('span', null, 'entry-meta');
+  for (const name of names) footer.append(el('span', name, 'knowledge-tag'));
+  const time = el('time', recordDate.format(new Date(createdAt)), 'meta');
+  time.dateTime = createdAt;
+  footer.append(time);
+  text.append(footer);
+  row.append(open);
+  return row;
+}
+async function patchList(previous, result) {
+  const saved = result.deleted ? null : result;
+  const id = saved?.id ?? previous.id;
+  const query = listQuery();
+  if (!stamp || stamp !== result.before || appliedQuery !== query.toString() ||
+      (previous && !visibleNotes.has(id))) {
+    return (await loadList(false, id))?.has(id);
+  }
+  ++listVersion;
+  loading = more.disabled = false;
+  stamp = result.stamp;
+  const { visible, changed, difference } = listDelta(tags, previous, saved, {
+    tag: selectedTag, topic: selectedTopic, collection, related: relatedTo, query: query.get('q')?.toLowerCase(),
+  });
+  for (const tag of changed) {
+    const counter = $('tag-tree').querySelector(`[data-tag-control="select-${CSS.escape(tag.id)}"] .tag-count`);
+    if (counter) counter.textContent = tag.count;
+  }
+  const row = noteEntry(id)?.closest('.knowledge-row');
+  if (!visible) {
+    if (pendingNote === id) supersedeReaderRequest();
+    if (selectedNote === id) closeReader();
+    visibleNotes.delete(id);
+    row?.remove();
+  } else {
+    const replacement = makeRow(saved);
+    if (row) {
+      if (row.contains($('reader'))) replacement.append($('reader'));
+      row.replaceWith(replacement);
+    } else {
+      if (!total) list.replaceChildren();
+      const next = [...list.children].find(item => item.dataset.createdAt <= saved.createdAt);
+      list.insertBefore(replacement, next ?? null);
+      visibleNotes.add(id);
+    }
+  }
+  total += difference;
+  updateBoundary();
+  return visible;
+}
+
+// Revalidate on return from another window. The stamp is an invalidation
+// hint only. All edits and deletions still require their own version checks.
+async function revalidate() {
+  if (topicsMode || !editorPage.hidden || loading || !stamp || document.hidden) return;
+  const version = listVersion, intent = readerVersion;
+  const current = await json(base + '/stamp');
+  if (version !== listVersion || current.stamp === stamp || !editorPage.hidden) return;
+  if (intent === readerVersion) await refreshCurrent();
+}
+async function refreshCurrent() {
+  const id = selectedNote, intent = readerVersion;
+  const visible = await loadList(false, id);
+  if (id && visible?.has(id) && intent === readerVersion) await showNote(id, { external: true });
+  return visible;
+}
+window.addEventListener('focus', () => void revalidate().catch(report));
+document.addEventListener('visibilitychange', () => void revalidate().catch(report));
 function noteEntry(id) {
   return document.querySelector(`[data-note-id="${CSS.escape(id ?? '')}"] .knowledge-entry`);
 }
 function placeReader() {
   const reader = $('reader');
-  let attached = false;
-  for (const row of $('knowledge-list').children) {
-    const control = row.querySelector('.knowledge-entry');
-    if (!control) continue;
-    const expanded = !reader.hidden && row.dataset.noteId === selectedNote;
-    row.classList.toggle('knowledge-row-open', expanded);
-    control.setAttribute('aria-expanded', String(expanded));
-    control.hidden = expanded;
-    if (expanded) {
-      if (reader.parentElement !== row) row.append(reader);
-      attached = true;
-    }
+  const old = reader.closest('.knowledge-row');
+  const row = reader.hidden ? null : noteEntry(selectedNote)?.closest('.knowledge-row');
+  if (old && old !== row) {
+    old.classList.remove('knowledge-row-open');
+    const control = old.querySelector('.knowledge-entry');
+    control.hidden = false;
+    control.setAttribute('aria-expanded', 'false');
   }
-  if (!attached && reader.previousElementSibling !== $('knowledge-list')) $('knowledge-list').after(reader);
+  if (row) {
+    row.classList.add('knowledge-row-open');
+    const control = row.querySelector('.knowledge-entry');
+    control.setAttribute('aria-expanded', 'true');
+    control.hidden = true;
+    if (reader.parentElement !== row) row.append(reader);
+  } else if (reader.previousElementSibling !== list) list.after(reader);
 }
 function closeReader(restore = false) {
   const original = noteEntry(selectedNote);
@@ -262,7 +380,8 @@ function editBody(note = null, onSave) {
     edit: true,
     metadata: {
       load: value => loadMetadata(id, value),
-      value: metadataInput,
+      value: () => topicsMode ? metadataInput() : { ...metadataInput(), listStamp: stamp,
+        listQuery: $('knowledge-search').value.trim() },
       pending: () => metadata?.addingTag,
       dirty: () => {
         try { return JSON.stringify(metadataInput()) !== metadata.initial; }
@@ -276,20 +395,20 @@ function editBody(note = null, onSave) {
       }
       const intent = readerVersion;
       try {
-        const visible = await loadList();
-        if (visible?.has(id) && intent === readerVersion) await showNote(id);
+        const visible = await patchList(note, saved);
+        if (visible && intent === readerVersion) await showNote(id, { saved, external: true });
       } catch (error) { report(error); }
     },
   });
 }
-async function showNote(id, { external = false } = {}) {
+async function showNote(id, { external = false, saved } = {}) {
   if (!external && !visibleNotes.has(id)) return;
   pendingNote = id;
   $('knowledge-status').textContent = '';
   const version = ++readerVersion;
   let note;
   try {
-    note = await json(`${base}/${id}/document`);
+    note = saved ?? await json(`${base}/${id}/document`);
   } catch (error) {
     if (version !== readerVersion) return;
     pendingNote = null;
@@ -313,7 +432,10 @@ async function showNote(id, { external = false } = {}) {
   const topics = el('section', null, 'reader-section');
   const topicList = el('div', null, 'knowledge-memberships');
   const topicHeading = el('div', null, 'reader-section-heading');
-  const addToTopic = button('＋ 加入专题', () => { void chooseArticle(id, renderMembership); });
+  const addToTopic = button('＋ 加入专题', () => { void chooseArticle(id, () => {
+    if (collection || selectedTopic) void revalidate().catch(report);
+    else void renderMembership();
+  }); });
   topicHeading.append(el('h3', '所属专题'), addToTopic);
   topics.append(topicHeading, topicList);
   async function renderMembership() {
@@ -345,10 +467,9 @@ async function showNote(id, { external = false } = {}) {
         const { impact } = await json(`${base}/${id}/topics`);
         if (!confirm(`删除这条知识？它被 ${impact.topics} 个专题的 ${impact.articles} 篇文章引用，${impact.references} 处引用将保留已删除占位。`)) return;
         const query = new URLSearchParams({ topicImpact: impact.version, revision: note.revision,
-          metadataVersion: note.metadataVersion });
-        await json(`${base}/${id}?${query}`, 'DELETE');
-        if (selectedNote === id) closeReader();
-        await loadList();
+          metadataVersion: note.metadataVersion, listStamp: stamp });
+        const result = await json(`${base}/${id}?${query}`, 'DELETE');
+        await patchList(note, result);
         $('knowledge-status').textContent = '知识已删除';
       } catch (error) { report(error); }
     });

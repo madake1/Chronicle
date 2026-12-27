@@ -47,6 +47,7 @@ const assets = new Map([
   ['/journal.css', ['journal.css', 'text/css']],
   ['/journal-ui.mjs', ['journal-ui.mjs', 'text/javascript']],
   ['/knowledge', ['knowledge.html', 'text/html']],
+  ['/knowledge-list.mjs', ['knowledge-list.mjs', 'text/javascript']],
   ['/knowledge.mjs', ['knowledge.mjs', 'text/javascript']],
   ['/knowledge.css', ['knowledge.css', 'text/css']],
   ['/tag-manager.mjs', ['tag-manager.mjs', 'text/javascript']],
@@ -193,8 +194,7 @@ const token = randomBytes(32).toString('hex');
 let stopping = false;
 let address;
 const journal = journalHandler({ db, store, readBody, readJson, queueWrite, send });
-const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite,
-  readTopics: () => topics.read() });
+const knowledge = createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite });
 const topics = createTopicService({ store, readWorks, readKnowledge: knowledge.read, readJson, readBody, send, queueWrite });
 async function handleNote(request, response, id, suffix, name) {
   const findWork = () => {

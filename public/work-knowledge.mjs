@@ -31,7 +31,10 @@ export function workKnowledgeSection(work) {
   const toggle = element('button', '添加关联');
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', 'false');
-  picker.append(label, matches, save);
+  const more = element('button', '加载更多');
+  more.type = 'button';
+  more.hidden = true;
+  picker.append(label, matches, save, more);
   section.append(heading, entries, toggle, picker, status);
   let related = [];
   let queryVersion = 0;
@@ -83,16 +86,23 @@ export function workKnowledgeSection(work) {
     status.textContent = '';
     render();
   }
-  async function searchNotes() {
+  let offset = 0;
+  more.onclick = () => void searchNotes(true).catch(showError);
+  async function searchNotes(append = false) {
     const version = ++queryVersion;
     save.disabled = true;
-    const query = new URLSearchParams({ q: search.value });
-    const { notes } = await json(`/api/knowledge?${query}`);
+    more.hidden = true;
+    const query = new URLSearchParams({ q: search.value, offset: append ? offset : 0 });
+    const { notes, total } = await json(`/api/knowledge?${query}`);
     if (version !== queryVersion) return;
     const linked = new Set(related.map(note => note.id));
     const options = notes.filter(note => !linked.has(note.id)).map(note => new Option(note.title || note.excerpt, note.id));
-    matches.replaceChildren(...(options.length ? options : [new Option('没有可添加的知识', '')]));
-    save.disabled = !options.length;
+    offset = (append ? offset : 0) + notes.length;
+    more.hidden = offset >= total;
+    if (!append || !matches.value) matches.replaceChildren();
+    matches.append(...options);
+    if (!matches.length) matches.append(new Option('没有可添加的知识', ''));
+    save.disabled = !matches.value;
   }
   toggle.onclick = () => {
     picker.hidden = !picker.hidden;
@@ -103,6 +113,8 @@ export function workKnowledgeSection(work) {
     }
   };
   search.oninput = () => {
+    ++queryVersion;
+    more.hidden = save.disabled = true;
     clearTimeout(timer);
     timer = setTimeout(() => void searchNotes().catch(showError), 150);
   };

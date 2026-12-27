@@ -1,4 +1,4 @@
-import { topicIndex, topicImpact } from './topics.mjs';
+import { topicImpact } from './topics.mjs';
 import { saveAnnotations } from './spacetime.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NoteError } from './note-files.mjs';
@@ -35,22 +35,7 @@ function tagPaths(tags) {
   }));
 }
 
-function countTags(state) {
-  const byId = new Map(state.tags.map(tag => [tag.id, tag.parentId]));
-  const counts = new Map();
-  const direct = new Map();
-  for (const note of state.notes) {
-    const ancestors = new Set();
-    for (const id of note.tagIds) {
-      direct.set(id, (direct.get(id) ?? 0) + 1);
-      for (let tag = id; tag && !ancestors.has(tag); tag = byId.get(tag)) ancestors.add(tag);
-    }
-    for (const id of ancestors) counts.set(id, (counts.get(id) ?? 0) + 1);
-  }
-  return state.tags.map(tag => ({ ...tag, count: counts.get(tag.id) ?? 0, directCount: direct.get(tag.id) ?? 0 }));
-}
-
-export function createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite, readTopics }) {
+export function createKnowledgeService({ store, readWorks, readJson, readBody, send, queueWrite }) {
   const read = store.readKnowledge;
   function structuredContent(note) {
     const saved = store.readStructuredDocument(knowledgeDocument(note.id));
@@ -83,13 +68,6 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     }
     return results;
   }
-  function related(state, catalogue, target) {
-    return state.relations.flatMap(pair => {
-      if (!pair.includes(target)) return [];
-      const item = catalogue.get(pair.find(item => item !== target));
-      return item ? [item] : [];
-    });
-  }
   function requireEntry(id) {
     return store.readEntry(id) ?? fail(404, '找不到该条目');
   }
@@ -114,39 +92,38 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
     return [...links];
   }
 
-  async function list(response, url, state, topics = []) {
-    const catalogue = targets(state, await readWorks());
-    const tag = url.searchParams.get('tag');
-    const selected = tag && tag !== 'untagged' ? descendants(state.tags, tag) : null;
-    const relatedTo = url.searchParams.get('related');
-    const query = url.searchParams.get('q')?.trim().toLowerCase();
-    const paths = query ? tagPaths(state.tags) : null;
-    let notes = state.notes;
-    const topic = url.searchParams.get('topic');
-    const collection = url.searchParams.get('collection') || (topic === 'unfiled' ? 'unfiled' : '');
-    const topicScope = topic && topic !== 'unfiled' ? topics.find(entry => entry.id === topic) : null;
-    if (topic || collection) {
-      const index = topicIndex(topics, notes);
-      if (topic && topic !== 'unfiled') notes = notes.filter(note => index.byTopic.get(topic)?.has(note.id));
-      if (collection) notes = notes.filter(note => index.memberships.has(note.id) === (collection === 'filed'));
+  function list(response, url) {
+    const params = url.searchParams;
+    const limit = Number(params.get('limit') ?? 40);
+    const offset = Number(params.get('offset') ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 40) {
+      fail(400, '分页范围无效');
     }
-    if (tag === 'untagged') notes = notes.filter(note => !note.tagIds.length);
-    if (selected) notes = notes.filter(note => note.tagIds.some(id => selected.has(id)));
-    if (relatedTo) {
-      const ids = new Set(related(state, catalogue, relatedTo).filter(item => item.type === 'knowledge').map(item => item.id));
-      notes = notes.filter(note => ids.has(note.id));
-    }
-    const results = [];
-    for (const note of notes) {
-      const text = plainText(checkDocument(structuredContent(note)));
-      if (query && !note.title.toLowerCase().includes(query) && !text.toLowerCase().includes(query) &&
-          !note.tagIds.some(id => paths.get(id)?.includes(query))) continue;
-      results.push({ ...note, excerpt: excerpt(text) });
-    }
-    results.reverse().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const target = catalogue.get(relatedTo);
-    const [relatedTarget] = target ? describeTargets(state, [target]) : [];
-    return send(response, 200, { notes: results, tags: countTags(topic || collection ? { ...state, notes: results } : state), relatedTarget, topicTitle: topicScope?.title });
+    const tag = params.get('tag'), related = params.get('related');
+    const topic = params.get('topic') === 'unfiled' ? '' : params.get('topic');
+    const collection = params.get('collection') || (params.get('topic') === 'unfiled' ? 'unfiled' : '');
+    if (collection && !['filed', 'unfiled'].includes(collection)) fail(400, '收录状态无效');
+    const tags = store.readTags();
+    const query = params.get('q')?.trim().toLowerCase();
+    const matchingTags = query && new Set([...tagPaths(tags)].filter(([, path]) => path.includes(query)).map(([id]) => id));
+    const text = note => plainText(checkDocument(structuredContent(note)));
+    // Retain only enough excerpts for one page, including when every body matches.
+    const excerpts = new Map();
+    const search = query && (note => {
+      if (note.title.toLowerCase().includes(query) ||
+          (matchingTags.size && store.assignedTags(note.id).some(id => matchingTags.has(id)))) return true;
+      const body = text(note);
+      if (!body.toLowerCase().includes(query)) return false;
+      if (excerpts.size < limit) excerpts.set(note.id, excerpt(body));
+      return true;
+    });
+    const result = store.knowledgePage({ tags, tag, related, topic, collection, limit, offset, search,
+      anchor: params.get('anchor'), descendants: tag && tag !== 'untagged' ? descendants(tags, tag) : null });
+    for (const note of result.notes) note.excerpt = excerpts.get(note.id) ?? excerpt(text(note));
+    const target = store.relatedLabel(related);
+    if (target) [result.relatedTarget] = describeTargets({ notes: [target] }, [target]);
+    if (params.has('limit')) result.stamp = store.listStamp();
+    return send(response, 200, result);
   }
   async function tagRequest(request, response, id) {
     const input = request.method === 'DELETE' ? {} : await readJson(request, 8192);
@@ -181,14 +158,9 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
   async function handle(request, response, url) {
     const { method } = request;
     const path = url.pathname;
-    if (path === '/api/knowledge' && method === 'GET') {
-      const collection = url.searchParams.get('collection');
-      if (collection && !['filed', 'unfiled'].includes(collection)) fail(400, '收录状态无效');
-      const [state, topics] = url.searchParams.get('topic') || collection ?
-        await queueWrite(() => Promise.all([read(), readTopics()])) : [await read(), []];
-      return list(response, url, state, topics);
-    }
-    if (path === '/api/knowledge/tags' && method === 'GET') return send(response, 200, { tags: countTags(store.tagCountsInput()) });
+    if (path === '/api/knowledge' && method === 'GET') return list(response, url);
+    if (path === '/api/knowledge/stamp' && method === 'GET') return send(response, 200, { stamp: store.listStamp() });
+    if (path === '/api/knowledge/tags' && method === 'GET') return send(response, 200, { tags: store.listCounts(store.readTags()) });
     if (path === '/api/knowledge/targets' && method === 'GET') {
       const type = url.searchParams.get('type');
       const state = type === 'work' ? { notes: [] } : await read();
@@ -274,6 +246,7 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       node.descendants(child => { if (child.type.name === 'image' && child.attrs.attachmentId) image = true; });
       if (!plainText(node).trim() && !image) fail(400, '请填写正文');
       const entry = await queueWrite(() => store.atomic(() => {
+        const before = input.metadata?.listStamp ? store.listStamp() : null;
         const previous = store.readEntry(id);
         if (input.revision !== (previous?.note.revision ?? null)) fail(409, '知识已变更，请重新打开后核对');
         const now = new Date().toISOString();
@@ -281,7 +254,14 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
           revision: randomBytes(32).toString('hex'), updatedAt: now };
         const links = input.metadata === undefined ? previous?.links ?? [] : applyMetadata(previous, note, input.metadata);
         store.saveEntry(previous, note, links, source);
-        return detail({ note, links });
+        const result = detail({ note, links });
+        if (before) {
+          const text = plainText(node);
+          const query = input.metadata.listQuery;
+          Object.assign(result, { excerpt: excerpt(text), before, stamp: store.listStamp(),
+            bodyMatches: typeof query === 'string' && text.toLowerCase().includes(query.toLowerCase()) });
+        }
+        return result;
       }));
       return send(response, 200, entry);
     }
@@ -297,7 +277,8 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
       return send(response, 200, saved);
     }
     if (method === 'DELETE' && !suffix) {
-      await queueWrite(() => store.atomic(() => {
+      const result = await queueWrite(() => store.atomic(() => {
+        const before = url.searchParams.has('listStamp') ? store.listStamp() : null;
         const { note, links } = requireEntry(id);
         if (url.searchParams.get('revision') !== note.revision ||
             url.searchParams.get('metadataVersion') !== knowledgeMetadataVersion(note, links)) {
@@ -307,8 +288,9 @@ export function createKnowledgeService({ store, readWorks, readJson, readBody, s
           fail(409, '专题引用已变更，请重新确认删除影响');
         }
         store.removeKnowledge(id);
+        return before ? { deleted: true, before, stamp: store.listStamp() } : { deleted: true };
       }));
-      return send(response, 200, { deleted: true });
+      return send(response, 200, result);
     }
     fail(404, '找不到知识库接口');
   }

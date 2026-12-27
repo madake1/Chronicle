@@ -262,8 +262,72 @@ export function personalStore(db) {
     return tagIds;
   }
 
-  function tagCountsInput() {
-    return { tags: readTags(), notes: Array.from(tagAssignments().values(), tagIds => ({ tagIds })) };
+  // Page and search projections never fetch document bodies. The caller resolves excerpts
+  // only after filtering and pagination. No persistent index or schema migration.
+  const instance = randomUUID();
+  function listStamp() {
+    const row = get('SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
+    return instance + '-' + row.version + '-' + row.changes;
+  }
+
+  function listCounts(tags, where = '', args = []) {
+    const counts = all(`WITH RECURSIVE ancestors(child,parent) AS (
+      SELECT id,id FROM tags
+      UNION SELECT a.child,t.parent_id FROM ancestors a JOIN tags t ON t.id=a.parent WHERE t.parent_id IS NOT NULL
+    )
+    SELECT a.parent AS id, count(DISTINCT kt.knowledge_id) AS count,
+      sum(kt.tag_id=a.parent) AS directCount
+    FROM knowledge_tags kt JOIN ancestors a ON a.child=kt.tag_id
+    ${where ? 'WHERE kt.knowledge_id IN (SELECT k.id FROM knowledge k ' + where + ')' : ''}
+    GROUP BY a.parent`, ...args);
+    const byId = new Map(counts.map(row => [row.id, row]));
+    return tags.map(tag => ({ ...tag, count: 0, directCount: 0, ...byId.get(tag.id) }));
+  }
+
+  function knowledgePage({ tags, tag, descendants, related, topic, collection, offset, limit, search, anchor }) {
+    const filters = [], args = [];
+    if (tag === 'untagged') filters.push('NOT EXISTS (SELECT 1 FROM knowledge_tags WHERE knowledge_id=k.id)');
+    else if (tag) {
+      filters.push('k.id IN (SELECT knowledge_id FROM knowledge_tags WHERE tag_id IN (SELECT value FROM json_each(?)))');
+      args.push(JSON.stringify([...descendants]));
+    }
+    if (related) {
+      filters.push(`k.id IN (SELECT t.knowledge_id FROM relation_targets t WHERE t.id IN
+        (SELECT first FROM relations WHERE second=? UNION ALL SELECT second FROM relations WHERE first=?))`);
+      args.push(related, related);
+    }
+    if (topic) {
+      filters.push('EXISTS (SELECT 1 FROM article_blocks WHERE knowledge_id=k.id AND topic_id=?)');
+      args.push(topic);
+    }
+    if (collection) filters.push((collection === 'unfiled' ? 'NOT ' : '') +
+      'EXISTS (SELECT 1 FROM article_blocks WHERE knowledge_id=k.id)');
+    let where = filters.length ? 'WHERE ' + filters.join(' AND ') : '';
+    if (search) {
+      const matches = [];
+      const candidates = db.prepare(`SELECT k.id,json_extract(k.metadata,'$.title') AS title FROM knowledge k ${where}`);
+      for (const item of candidates.iterate(...args)) if (search(item)) matches.push(item.id);
+      where = 'WHERE k.id IN (SELECT value FROM json_each(?))';
+      args.splice(0, args.length, JSON.stringify(matches));
+    }
+    const total = get('SELECT count(*) AS n FROM knowledge k ' + where, ...args).n;
+    const notes = all(`SELECT k.id,json_extract(k.metadata,'$.title') AS title,
+      json_extract(k.metadata,'$.createdAt') AS createdAt FROM knowledge k ${where}
+      ORDER BY createdAt DESC,k.rowid DESC LIMIT ? OFFSET ?`, ...args, limit, offset);
+    const assignments = all(`SELECT knowledge_id,tag_id FROM knowledge_tags
+      WHERE knowledge_id IN (SELECT value FROM json_each(?)) ORDER BY knowledge_id,position`,
+    JSON.stringify(notes.map(note => note.id)));
+    const byId = new Map(notes.map(note => [note.id, note.tagIds = []]));
+    for (const row of assignments) byId.get(row.knowledge_id).push(row.tag_id);
+    const includesAnchor = anchor ? Boolean(get('SELECT 1 FROM knowledge k ' + where +
+      (where ? ' AND' : ' WHERE') + ' k.id=?', ...args, anchor)) : undefined;
+    return { notes, total, includesAnchor, tags: topic || collection ? listCounts(tags, where, args) : listCounts(tags),
+      topicTitle: topic ? get("SELECT json_extract(metadata,'$.title') AS title FROM topics WHERE id=?", topic)?.title : undefined };
+  }
+
+  function relatedLabel(target) {
+    if (!target || !get('SELECT 1 FROM relation_targets WHERE id=?', target)) return;
+    return relatedEntry(target);
   }
 
   function readKnowledge() {
@@ -531,7 +595,8 @@ export function personalStore(db) {
     childTags: parent => all('SELECT id,name FROM tags WHERE parent_id IS ?', parent),
     hasKnowledge: id => Boolean(get('SELECT 1 FROM knowledge WHERE id=?', id)),
     readEntry, saveEntry, references, relatedEntry,
-    tagCountsInput, linkedKnowledge, setWorkLink, readKnowledge, writeKnowledge, readTopics, writeTopics,
+    readTags, listCounts, knowledgePage, relatedLabel, listStamp, assignedTags,
+    linkedKnowledge, setWorkLink, readKnowledge, writeKnowledge, readTopics, writeTopics,
     versionedWrites: () => Boolean(get('SELECT versioned_writes FROM library').versioned_writes),
   };
 }

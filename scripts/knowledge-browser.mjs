@@ -1,0 +1,126 @@
+// Optional end-to-end regression. Run from repository root with Playwright Core
+// available in the test environment. No browser library is shipped with Chronicle.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fixture } from './knowledge-fixture.mjs';
+
+const { chromium } = await import(process.env.CHRONICLE_PLAYWRIGHT ?? 'playwright-core');
+const root = await mkdtemp(join(tmpdir(), 'chronicle-browser-'));
+let browser, server;
+try {
+  const file = join(root, 'chronicle.sqlite');
+  const { db, ids } = await fixture(file, 1000);
+  db.close();
+  server = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: '0',
+    CHRONICLE_MODE: 'demo', CHRONICLE_INIT: '0', CHRONICLE_DATA_DIR: root, CHRONICLE_LAN_CONFIG: '',
+    CHRONICLE_LOG_DIR: join(root, 'logs'), CHRONICLE_ATLAS_DIR: join(root, 'atlas') } });
+  const address = await Promise.race([
+    once(server.stdout, 'data').then(([data]) => data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]),
+    once(server, 'exit').then(() => { throw new Error('Test server stopped'); }),
+  ]);
+  assert.ok(address);
+  browser = await chromium.launch({ executablePath: process.env.CHRONICLE_BROWSER, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1360, height: 840 } });
+  page.setDefaultTimeout(8000);
+  const failures = [], requests = [];
+  page.on('pageerror', error => failures.push(error.message));
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/knowledge') requests.push(request.url());
+  });
+  page.on('dialog', dialog => dialog.accept());
+  const click = selector => page.locator(selector).first().click();
+  const fill = (selector, value) => page.locator(selector).first().fill(value);
+  const save = () => click('[data-note-action=save]');
+  const edit = () => click('[aria-label="编辑知识"]');
+  const rows = page.locator('.knowledge-row');
+  const waitTitle = title => page.waitForFunction(value =>
+    !document.querySelector('#reader').hidden && document.querySelector('.reader-title-toggle')?.textContent === value, title);
+  await page.goto(address + '/knowledge');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 40);
+  assert.ok(await page.locator('#knowledge-list *').count() <= 400);
+  await click('[data-tag-control="expand-a"]');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await rows.nth(79).waitFor();
+  assert.equal(new Set(await rows.evaluateAll(items => items.map(item => item.dataset.noteId))).size, 80);
+  const start = requests.length;
+  await rows.nth(58).locator('button').first().click();
+  await waitTitle('记录 941');
+  const scroll = await page.evaluate(() => scrollY);
+  await edit();
+  await fill('#metadata-title', '深页修订');
+  await save();
+  await waitTitle('深页修订');
+  assert.ok(Math.abs(await page.evaluate(() => scrollY) - scroll) < 150);
+  assert.equal(await rows.count(), 80);
+  assert.equal(await page.locator('[data-tag-control="expand-a"]').getAttribute('aria-expanded'), 'true');
+  await click('#reader summary[aria-label="更多操作"]');
+  await click('#reader .topic-danger');
+  await page.waitForFunction(() => document.querySelector('#knowledge-status').textContent.includes('已删除'));
+  assert.equal(await rows.count(), 79);
+  await click('#new-note');
+  await fill('#metadata-title', '新增验收');
+  await fill('.tiptap', '检索短句');
+  await save();
+  await waitTitle('新增验收');
+  assert.equal(await rows.first().locator('strong').first().textContent(), '新增验收');
+  assert.equal(requests.length, start, 'ordinary saves or deletion reloaded the list');
+
+  await fill('#knowledge-search', '检索短句');
+  await page.waitForFunction(() => document.querySelector('#list-count').textContent === '1 条');
+  const filtered = requests.length;
+  await edit();
+  await fill('.tiptap', '替换正文');
+  await save();
+  await page.waitForFunction(() => document.querySelector('#list-count').textContent === '0 条');
+  assert.equal(requests.length, filtered);
+  assert.ok(await page.locator('#reader').isHidden());
+  await fill('#knowledge-search', '深页孤证');
+  await page.locator('[data-note-id="' + ids[0] + '"]').waitFor();
+  await click('.knowledge-entry');
+  await page.locator('#reader img').first().waitFor();
+  await page.waitForFunction(() => document.querySelector('#reader img')?.naturalWidth > 0);
+
+  // Hold an older response until a newer filter has already rendered.
+  const stalled = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route('**/api/knowledge?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('q') === '延时请求') {
+      const result = await route.fetch();
+      stalled.resolve();
+      await release.promise;
+      await route.fulfill({ response: result });
+    } else await route.continue();
+  });
+  await fill('#knowledge-search', '延时请求');
+  await stalled.promise;
+  await fill('#knowledge-search', '替换正文');
+  await page.waitForFunction(() => document.querySelector('.knowledge-entry strong')?.textContent === '新增验收');
+  release.resolve();
+  await page.waitForTimeout(150);
+  assert.equal(await rows.count(), 1);
+  const other = await browser.newPage();
+  await other.goto(address + '/knowledge');
+  await other.locator('.knowledge-entry').first().click();
+  await other.locator('[aria-label="编辑知识"]').first().click();
+  await other.locator('#metadata-title').fill('另一窗口修订');
+  await other.locator('[data-note-action=save]').first().click();
+  await other.waitForFunction(() => document.querySelector('.reader-title-toggle')?.textContent === '另一窗口修订');
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.querySelector('.knowledge-entry strong')?.textContent === '另一窗口修订');
+  await other.close();
+  assert.deepEqual(failures, []);
+  console.log('PASS', browser.version(), 'paging, incremental CRUD, scroll, filters, stale responses and images');
+} finally {
+  await browser?.close();
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const exit = once(server, 'exit');
+    server.kill();
+    await exit;
+  }
+  await rm(root, { recursive: true, force: true, maxRetries: 4 });
+}
