@@ -64,7 +64,7 @@ export function filterJournal(notes, tags, query, filter) {
   }).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
 }
 
-export function mountJournal(host, { api, createRichEditor, render, onChange = () => {}, mobile }) {
+export function mountJournal(host, { api, createRichEditor, render, desktopPages, onChange = () => {}, mobile }) {
   host.innerHTML = `
     <div class="journal-list">
       ${mobile ? `
@@ -201,18 +201,21 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   }
 
   function placeReader() {
-    results.after(reader);
-    for (const row of results.querySelectorAll('[data-note-id]')) {
-      const active = !reader.hidden && row.dataset.noteId === current?.id;
-      row.classList.toggle('knowledge-row-open', active);
-      const entry = row.querySelector('.knowledge-entry');
-      entry.hidden = active;
-      entry.setAttribute('aria-expanded', String(active));
-      if (active) row.append(reader);
+    const old = reader.closest('[data-note-id]');
+    const row = reader.hidden ? null : results.querySelector('[data-note-id="' + CSS.escape(current.id) + '"]');
+    for (const item of new Set([old, row])) {
+      if (!item) continue;
+      item.classList.toggle('knowledge-row-open', item === row);
+      const entry = item.querySelector('.knowledge-entry');
+      entry.hidden = item === row;
+      entry.setAttribute('aria-expanded', String(item === row));
     }
+    if (row) row.append(reader);
+    else results.after(reader);
   }
 
   function closeDesktopReader() {
+    ++readerVersion;
     const previous = current?.id;
     show(list);
     results.querySelector(`[data-note-id="${CSS.escape(previous ?? '')}"] .knowledge-entry`)?.focus();
@@ -229,7 +232,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     selectedTag = tag;
     if (!tag) search.value = '';
     revealTag();
-    draw();
+    pages.filter();
   }
 
   function desktopTree(parent = null) {
@@ -294,14 +297,18 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     removeLabel: note.kind === 'journal-delete' ? '撤销待同步删除' : '删除',
   });
 
+  let listScroll = 0;
   const show = pane => {
     if (!mobile) {
+      if (pane === draft) listScroll = window.scrollY;
+      const returning = list.hidden && pane !== draft;
       list.hidden = pane === draft;
       draft.hidden = pane !== draft;
       reader.hidden = pane !== reader;
       if (pane === draft) draft.querySelector('.knowledge-editor-bar').append(status);
       else list.querySelector('.knowledge-page-head').after(status);
       placeReader();
+      if (returning) window.scrollTo(0, listScroll);
       desktopUrl();
       return;
     }
@@ -331,6 +338,43 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
 
   mobile?.bindTagManager?.(manager);
 
+  function desktopRow(note) {
+    const row = element('article', '', 'knowledge-row');
+    row.dataset.noteId = note.id;
+    const button = element('button', '', 'knowledge-entry');
+    button.type = 'button';
+    button.setAttribute('aria-controls', 'reader');
+    button.setAttribute('aria-expanded', 'false');
+    const text = element('span', '', 'knowledge-entry-text');
+    text.append(element('strong', note.title || '无标题随记'));
+    if (note.text) text.append(element('span', note.text, 'knowledge-excerpt'));
+    const footer = element('span', '', 'entry-meta');
+    footer.append(...desktopMeta(note));
+    text.append(footer);
+    button.append(text);
+    button.onclick = safe(() => read(note.id));
+    row.append(button);
+    return row;
+  }
+
+  const pages = mobile ? null : desktopPages({
+    results, placeReader, search, tag: () => selectedTag, tags: () => tags, row: desktopRow,
+    report: error => { status.textContent = error.message; },
+    active: () => reader.hidden ? null : current?.id,
+    editing: () => busy || Boolean(editor), managing: () => dialog.open,
+    reopen: id => read(id, undefined, false),
+    apply(state, anchor, included) {
+      notes = state.notes;
+      tags = state.tags.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN') || a.id.localeCompare(b.id));
+      if (selectedTag !== 'untagged' && !tags.some(tag => tag.id === selectedTag)) selectedTag = '';
+      if (!reader.hidden && !notes.some(item => item.id === current.id) && !(current.id === anchor && included)) {
+        reader.hidden = true;
+      }
+      revealTag();
+      draw();
+    },
+  });
+
   function draw() {
     if (mobile) {
       const { rows, filterCount } = mobile.results(notes, tags, search.value, selection.value);
@@ -341,8 +385,6 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
         [Object.assign(document.createElement('li'), { textContent: search.value.trim() || filterCount ? '没有匹配的随记' : '暂无随记' })]));
       return;
     }
-    const matches = filterJournal(notes, tags, search.value, selectedTag);
-    if (!reader.hidden && !matches.some(note => note.id === current?.id)) reader.hidden = true;
     results.after(reader);
     const tree = find('#tag-tree');
     const focusedTag = document.activeElement?.dataset.tagControl;
@@ -352,41 +394,19 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     control('untagged').setAttribute('aria-pressed', String(selectedTag === 'untagged'));
     find('#list-heading').textContent = selectedTag === 'untagged' ? '无标签随记' :
       tags.find(tag => tag.id === selectedTag)?.name ?? '全部随记';
-    find('#list-count').textContent = matches.length + ' 条';
-    results.replaceChildren(...(matches.length ? matches.map(note => {
-      const row = element('article', '', 'knowledge-row');
-      row.dataset.noteId = note.id;
-      const button = element('button', '', 'knowledge-entry');
-      button.type = 'button';
-      button.setAttribute('aria-controls', 'reader');
-      const text = element('span', '', 'knowledge-entry-text');
-      text.append(element('strong', note.title || '无标题随记'));
-      if (note.text) text.append(element('span', note.text.replace(/\s+/g, ' ').slice(0, 120), 'knowledge-excerpt'));
-      const footer = element('span', '', 'entry-meta');
-      footer.append(...desktopMeta(note));
-      text.append(footer);
-      button.append(text);
-      button.onclick = safe(() => read(note.id));
-      row.append(button);
-      return row;
-    }) : [element('p', '没有符合条件的随记', 'meta')]));
+    results.replaceChildren(...notes.map(desktopRow));
     placeReader();
     desktopUrl();
   }
 
   async function refresh() {
+    if (pages) return pages.load();
     const state = await api.list();
     notes = state.notes;
     tags = tagsWithPaths(state.tags, notes);
     available = !state.upgradeRequired;
-    if (mobile) {
-      control('filter').disabled = !available;
-      if (!list.hidden) mobile.show('list', current, { available });
-    } else {
-      if (selectedTag !== 'untagged' && !tags.some(tag => tag.id === selectedTag)) selectedTag = '';
-      revealTag();
-      control('new').disabled = control('tags').disabled = !available;
-    }
+    control('filter').disabled = !available;
+    if (!list.hidden) mobile.show('list', current, { available });
     control('clear-tags').hidden = !state.rejectedTags;
     if (state.upgradeRequired) status.textContent = '请先同步新版电脑资料库。';
     else if (status.textContent === '请先同步新版电脑资料库。') status.textContent = '';
@@ -394,12 +414,11 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     return notes.filter(note => note.queueStatus).length + (state.pendingTags ?? 0);
   }
 
-  async function read(id) {
-    const note = await api.get(id);
-    if (!mobile && !filterJournal(notes, tags, search.value, selectedTag).some(note => note.id === id)) {
-      show(list);
-      return;
-    }
+  let readerVersion = 0;
+  async function read(id, supplied, focus = true) {
+    const version = ++readerVersion, generation = pages?.version();
+    const note = supplied ?? await api.get(id);
+    if (pages && (version !== readerVersion || generation !== pages.version() || editor)) return;
     current = note;
     const actions = readerActions(current);
     const meta = reader.querySelector(mobile ? '.meta' : '.reader-meta');
@@ -414,7 +433,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     reader.querySelector('h2').textContent = mobile ? label(current) : current.title || '无标题随记';
     reader.querySelector('article').innerHTML = render(current, name => api.assets(id) + '/' + name);
     show(reader);
-    if (!mobile) reader.querySelector('h2').focus();
+    if (!mobile && focus) reader.querySelector('h2').focus();
   }
   reader.querySelector('article').addEventListener('click', event => {
     if (api.local && event.target.closest('a')) event.preventDefault();
@@ -474,11 +493,15 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     editor.destroy();
     editor = undefined;
     await api.close?.();
-    if (current.revision) await read(current.id);
+    if (pages) {
+      show(list);
+      const id = current.revision ? current.id : null;
+      if (await pages.check(id) && id && !editor) await read(id);
+    } else if (current.revision) await read(current.id);
     else show(list);
     return true;
   }
-  search.oninput = draw;
+  search.oninput = mobile ? draw : () => pages.filter(160);
   if (selection) selection.onchange = draw;
   else {
     control('all').onclick = () => browse('');
@@ -509,7 +532,12 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   const editCurrent = safe(() => edit(current));
   const remove = safe(async () => {
     if (!confirm(current.kind === 'journal-delete' ? '撤销待同步删除？' : '删除这条随记？')) return;
-    await api.remove(current);
+    const removed = await api.remove(current);
+    if (pages) {
+      show(list);
+      await pages.patch(current, removed);
+      return;
+    }
     await refresh();
     onChange();
     show(list);
@@ -564,10 +592,16 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
     }
     editor.setEditable(false);
     try {
-      await api.save({ ...value(), id: current.id, revision: current.revision, confirmedRevision });
+      const input = { ...value(), id: current.id, revision: current.revision, confirmedRevision };
+      if (pages) input.query = search.value.trim();
+      const saved = await api.save(input);
       editor.destroy();
       editor = undefined;
-      if (!mobile) show(list);
+      if (pages) {
+        show(list);
+        if (await pages.patch(current, saved)) await read(current.id, saved);
+        return;
+      }
       await refresh();
       onChange();
       await read(current.id);
@@ -575,8 +609,7 @@ export function mountJournal(host, { api, createRichEditor, render, onChange = (
   });
   async function restoreDesktop() {
     const id = params.get('note');
-    await refresh();
-    if (id) await read(id);
+    if (await pages.load(false, id) && id) await read(id);
   }
   return { refresh, restoreDesktop, draw, create, edit: editCurrent, remove, manageTags: () => manager.open(),
     cancel, submit: () => draft.requestSubmit(), editing: () => Boolean(editor), back() {

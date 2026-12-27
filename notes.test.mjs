@@ -181,7 +181,10 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const change = (url, method, payload) => request(url, {
         method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
-      assert.deepEqual(await json(base), { notes: [], tags: [] });
+      const empty = await json(base);
+      assert.equal(empty.total, 0);
+      assert.deepEqual(empty.notes, []);
+      assert.deepEqual(empty.tags, []);
       const makeTag = async (url, name, parentId = null) => {
         const response = await change(url + '/tags', 'POST', { name, parentId });
         assert.ok(response.ok);
@@ -218,6 +221,7 @@ test('作品笔记、图片及导出通过本机 API 往返', async t => {
       const { notes, tags } = await json(base);
       assert.deepEqual(notes.map(note => note.id), [...[id, same].sort(), old]);
       const searchTags = tags.map(tag => ({ ...tag, path: tag.name }));
+      assert.deepEqual((await json(base + '?q=独有短语')).notes.map(note => note.id), [id]);
       assert.deepEqual(filterJournal(notes, searchTags, '独有短语', parent.id).map(note => note.id), [id]);
       assert.deepEqual(filterJournal(notes, searchTags, '旧日记', '').map(note => note.id), [id]);
       assert.deepEqual(filterJournal(notes, searchTags, '', 'untagged').map(note => note.id), [same, old]);

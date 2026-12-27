@@ -241,7 +241,7 @@ test('schema 3 authority upgrades with receipts intact and complete backup resto
     assert.equal(syncAuthority(db).library_id, libraryId);
     assert.equal(db.prepare('SELECT op_id FROM sync_create_receipts').get().op_id, opId);
     const journal = journalStore(db);
-    assert.deepEqual(journal.list(), { notes: [], tags: [] });
+    assert.deepEqual(journal.list(), { notes: [], tags: [], total: 0, includesAnchor: undefined });
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ1sAAAAASUVORK5CYII=', 'base64');
     const image = personalStore(db).uploadDocumentImage(journal.owner(id), png, 'image/png');
     const tag = transaction(db, () => journal.changeTag(null, { name: '备份合成' }));

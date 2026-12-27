@@ -12,7 +12,9 @@ export function validJournalDate(date) {
   return !isNaN(parsed) && parsed.toISOString().slice(0, 10) === date;
 }
 
+const excerpt = text => text.replace(/\s+/g, ' ').match(/^.{0,120}/u)[0];
 export function journalStore(db) {
+  const version = db.prepare('SELECT revision,created_at FROM journal WHERE id=?');
   const row = db.prepare('SELECT * FROM journal WHERE id = ?');
   const tagIds = db.prepare('SELECT tag_id FROM journal_entry_tags WHERE entry_id = ? ORDER BY position');
   const links = db.prepare('SELECT name, image_id FROM journal_images WHERE entry_id = ?');
@@ -29,20 +31,80 @@ export function journalStore(db) {
     const entry = row.get(id);
     return entry ? read(entry) : null;
   }
-  function list() {
-    return {
-      notes: db.prepare('SELECT * FROM journal ORDER BY date DESC, id').all().map(entry => {
-        const { document, assets, ...metadata } = read(entry);
-        return { ...metadata, text: checkDocument(document).textContent };
-      }),
-      tags: db.prepare('SELECT id, name, parent_id AS parentId FROM journal_tags ORDER BY id').all(),
-    };
+  const body = db.prepare('SELECT body FROM journal WHERE id=?');
+  const textOf = id => checkDocument(JSON.parse(body.get(id).body)).textContent;
+  function list({ offset = 0, limit = 40, q = '', tag: selected = '', anchor } = {}) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 40) {
+      fail(400, '随记分页范围无效');
+    }
+    const tags = db.prepare(`WITH RECURSIVE paths(id,parentId,name,path,depth) AS (
+      SELECT id,parent_id,name,name,0 FROM journal_tags WHERE parent_id IS NULL
+      UNION ALL SELECT t.id,t.parent_id,t.name,p.path || ' / ' || t.name,p.depth+1
+        FROM journal_tags t JOIN paths p ON t.parent_id=p.id
+    ), ancestors(child,parent) AS (
+      SELECT id,id FROM journal_tags
+      UNION SELECT a.child,t.parent_id FROM ancestors a JOIN journal_tags t ON t.id=a.parent
+        WHERE t.parent_id IS NOT NULL
+    ), counts AS (
+      SELECT a.parent AS id,count(DISTINCT j.entry_id) AS count,sum(j.tag_id=a.parent) AS directCount
+      FROM journal_entry_tags j JOIN ancestors a ON j.tag_id=a.child GROUP BY a.parent
+    )
+    SELECT p.*,coalesce(c.count,0) AS count,coalesce(c.directCount,0) AS directCount
+      FROM paths p LEFT JOIN counts c ON c.id=p.id`).all();
+    const index = new Map(tags.map(t => [t.id, t]));
+    if (selected && selected !== 'untagged' && !index.has(selected)) selected = '';
+    const args = [];
+    let where = '';
+    if (selected === 'untagged') {
+      where = 'WHERE NOT EXISTS (SELECT 1 FROM journal_entry_tags WHERE entry_id=j.id)';
+    } else if (selected) {
+      const descendants = tags.filter(t => {
+        for (let item = t; item; item = index.get(item.parentId)) if (item.id === selected) return true;
+        return false;
+      });
+      where = 'WHERE j.id IN (SELECT entry_id FROM journal_entry_tags WHERE tag_id IN (SELECT value FROM json_each(?)))';
+      args.push(JSON.stringify(descendants.map(t => t.id)));
+    }
+    const needle = q.trim().toLowerCase();
+    const excerpts = new Map();
+    if (needle) {
+      // Preserve rich-text textContent and Unicode matching across the entire filtered set.
+      const matchingTags = tags.filter(t => t.path.toLowerCase().includes(needle)).map(t => t.id);
+      const tagged = new Set(matchingTags.length ? db.prepare(
+        'SELECT DISTINCT entry_id FROM journal_entry_tags WHERE tag_id IN (SELECT value FROM json_each(?))'
+      ).all(JSON.stringify(matchingTags)).map(row => row.entry_id) : []);
+      const ids = [];
+      for (const item of db.prepare('SELECT j.id,j.title FROM journal j ' + where + ' ORDER BY date DESC,id').iterate(...args)) {
+        if (!item.title.toLowerCase().includes(needle) && !tagged.has(item.id)) {
+          const text = textOf(item.id);
+          if (!text.toLowerCase().includes(needle)) continue;
+          if (ids.length >= offset && ids.length < offset + limit) excerpts.set(item.id, excerpt(text));
+        }
+        ids.push(item.id);
+      }
+      where = 'WHERE j.id IN (SELECT value FROM json_each(?))';
+      args.splice(0, args.length, JSON.stringify(ids));
+    }
+    const total = db.prepare('SELECT count(*) n FROM journal j ' + where).get(...args).n;
+    const notes = db.prepare(`SELECT j.id,j.date,j.title FROM journal j ${where}
+      ORDER BY date DESC,id LIMIT ? OFFSET ?`).all(...args, limit, offset);
+    const byId = new Map(notes.map(item => {
+      item.text = excerpts.get(item.id) ?? excerpt(textOf(item.id));
+      item.tagIds = [];
+      return [item.id, item];
+    }));
+    const links = db.prepare(`SELECT entry_id,tag_id FROM journal_entry_tags
+      WHERE entry_id IN (SELECT value FROM json_each(?)) ORDER BY entry_id,position`);
+    for (const link of links.all(JSON.stringify([...byId.keys()]))) byId.get(link.entry_id).tagIds.push(link.tag_id);
+    const includesAnchor = anchor ? Boolean(db.prepare('SELECT 1 FROM journal j ' + where +
+      (where ? ' AND' : ' WHERE') + ' j.id=?').get(...args, anchor)) : undefined;
+    return { notes, tags, total, includesAnchor };
   }
   function conflict(id, revision) {
-    return (row.get(id)?.revision ?? null) !== revision;
+    return (version.get(id)?.revision ?? null) !== revision;
   }
   function write(id, input, revision, at, manifest = null) {
-    const existing = row.get(id);
+    const existing = version.get(id);
     if (typeof input.title !== 'string' || input.title.length > 180 || !validJournalDate(input.date) ||
         !Array.isArray(input.tagIds) || input.tagIds.length > 128 ||
         new Set(input.tagIds).size !== input.tagIds.length ||
@@ -116,10 +178,18 @@ export function journalStore(db) {
 
 export function journalHandler({ db, store, readBody, readJson, queueWrite, send }) {
   const journal = journalStore(db);
+  const detail = entry => ({ ...entry, html: renderPersonalDocument(entry.document,
+    name => '/api/journal/' + entry.id + '/assets/' + name) });
   return async (req, res, url) => {
     const path = url.pathname.slice('/api/journal'.length);
     const method = req.method;
-    if (!path && method === 'GET') return send(res, 200, journal.list());
+    if (path === '/stamp' && method === 'GET') return send(res, 200, { stamp: store.listStamp() });
+    if (!path && method === 'GET') {
+      const params = url.searchParams;
+      const page = journal.list({ offset: Number(params.get('offset') ?? 0), limit: Number(params.get('limit') ?? 40),
+        q: params.get('q') ?? '', tag: params.get('tag'), anchor: params.get('anchor') });
+      return send(res, 200, { ...page, stamp: store.listStamp() });
+    }
     const tag = /^\/tags(?:\/([a-f0-9-]+))?$/.exec(path);
     if (tag && (tag[1] ? ['PUT', 'DELETE'].includes(method) : method === 'POST')) {
       const input = method === 'DELETE' ? null : await readJson(req, 8192);
@@ -147,19 +217,25 @@ export function journalHandler({ db, store, readBody, readJson, queueWrite, send
       if (method === 'GET') {
         const entry = journal.get(id);
         if (!entry) fail(404, '找不到手记');
-        return send(res, 200, { ...entry, html: renderPersonalDocument(entry.document,
-          name => '/api/journal/' + id + '/assets/' + name) });
+        return send(res, 200, detail(entry));
       }
       if (method === 'PUT' || method === 'DELETE') {
         const input = await readJson(req, noteLimit);
-        return queueWrite(() => send(res, 200, transaction(db, () => {
-          if (journal.conflict(id, input.revision)) fail(409, '手记已变更，请重新打开后核对');
-          if (method === 'DELETE') {
-            journal.remove(id);
-            return { deleted: true };
-          }
-          return journal.write(id, input, randomBytes(32).toString('hex'), new Date().toISOString());
-        })));
+        return queueWrite(() => {
+          const before = store.listStamp();
+          const result = transaction(db, () => {
+            if (journal.conflict(id, input.revision)) fail(409, '手记已变更，请重新打开后核对');
+            if (method === 'DELETE') {
+              journal.remove(id);
+              return { deleted: true };
+            }
+            const entry = journal.write(id, input, randomBytes(32).toString('hex'), new Date().toISOString());
+            const text = checkDocument(entry.document).textContent;
+            return { ...detail(entry), text: excerpt(text), bodyMatches: typeof input.query === 'string' &&
+              text.toLowerCase().includes(input.query.trim().toLowerCase()) };
+          });
+          return send(res, 200, { ...result, before, stamp: store.listStamp() });
+        });
       }
     }
     fail(404, '找不到手记接口');
